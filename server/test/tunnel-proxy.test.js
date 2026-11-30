@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import os from 'node:os';
 import express from 'express';
 import { openStore } from '../lib/store.js';
 import {
@@ -567,7 +568,24 @@ test('mapDiscoveryToPiSystems extracts venues, loop-bound tunnel ports and profi
   assert.equal(kappeli.venue.profile, 'kappeli');
 });
 
-test('pulling discovery catalog registers Pi systems and routes traffic', async () => {
+// A non-loopback IPv4 address of this machine. Discovery rewrites loopback URLs to
+// host.docker.internal (correct in production, unresolvable on CI runners), so this test
+// points its mock upstream at a LAN address that the normalizer leaves alone.
+function lanIPv4() {
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const i of list || []) {
+      if (i.family === 'IPv4' && !i.internal) return i.address;
+    }
+  }
+  return null;
+}
+
+test('pulling discovery catalog registers Pi systems and routes traffic', async (t) => {
+  const upstreamHost = lanIPv4();
+  if (!upstreamHost) {
+    t.skip('no non-loopback IPv4 address to reach the mock upstream');
+    return;
+  }
   let capturedUpstream = null;
   const mockUpstream = http.createServer((req, res) => {
     capturedUpstream = { path: req.url, method: req.method };
@@ -591,9 +609,9 @@ test('pulling discovery catalog registers Pi systems and routes traffic', async 
             venue: 'keskuskirkko',
             metadata: {
               tunnels: {
-                canva: `http://127.0.0.1:${upstreamPort}`,
-                picontrol: `http://127.0.0.1:${upstreamPort}`,
-                mcp: `http://127.0.0.1:${upstreamPort}`
+                canva: `http://${upstreamHost}:${upstreamPort}`,
+                picontrol: `http://${upstreamHost}:${upstreamPort}`,
+                mcp: `http://${upstreamHost}:${upstreamPort}`
               },
               venue: {
                 sanctuary: 'Main Church',

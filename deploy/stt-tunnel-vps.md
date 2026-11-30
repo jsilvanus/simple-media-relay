@@ -44,7 +44,7 @@ STT_TUNNEL_KEY=<key of the edge proxy on the GPU host>
 STT_SOURCE_URL_HOSTS=<S3 host(s) the consumers presign for>
 STT_RESOURCE_URI=https://<public relay host>/api/v1/stt
 STT_TUNNUS_ISSUER=https://kehitys.riihimaenseurakunta.fi/identity
-STT_BLOCK_WINDOWS=<optional, e.g. sunday service hours>
+STT_BLOCK_WINDOWS=sun 09:00-12:00,sun 17:00-20:00,mon 11:45-12:30,mon 18:00-20:00,tue 11:45-12:30,wed 11:45-12:30,thu 11:45-12:30,fri 11:45-12:30,sat 17:00-20:00   # Helsinki time; no new jobs in these windows (Juha, 2026-11-30)
 ```
 
 The compose file must give the relay container `extra_hosts: ["host.docker.internal:host-gateway"]` (already the case for the Canva tunnel).

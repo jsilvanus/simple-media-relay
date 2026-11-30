@@ -596,6 +596,15 @@ Copy `.env.example` to `.env` and override only what you need.
 | `CANVA_TUNNEL_URL` | *(unset)* | Upstream reverse SSH tunnel target for default Pi system Canva application (e.g. `http://host.docker.internal:3010`). Routes `/canva/*`, `/api/v1/canva/*`, `/api/v1/graphics/canva/*` with CORS headers |
 | `PICONTROL_TUNNEL_URL` | *(unset)* | Upstream reverse SSH tunnel target for default Pi system PiControl operator UI & API (e.g. `http://host.docker.internal:3012`). Routes `/control/*`, `/picontrol/*`, `/ui/api/*` and passes through SSE events without buffering |
 | `PICONTROL_MCP_TUNNEL_URL` | *(unset)* | Upstream reverse SSH tunnel target for default Pi system PiControl MCP server (e.g. `http://host.docker.internal:3601`). Routes `/mcp`, `/mcp/*`, `/api/v1/mcp/*` with WebSocket / streamable HTTP SSE support |
+| `STT_PROVIDERS` | *(unset = stt off)* | Comma list of transcription providers in priority order: `tunnel` (auditor reached through a reverse SSH tunnel), `http` (any auditor-compatible URL). Enables `/api/v1/stt/*` and the discovery entry `stt-batch` |
+| `STT_TUNNEL_URL` / `STT_TUNNEL_KEY` | *(unset)* | Docker-bridge URL of the tunnel's loop-bound port (e.g. `http://host.docker.internal:18090`) and the key of the edge proxy on the GPU host |
+| `STT_HTTP_URL` / `STT_HTTP_KEY` | *(unset)* | Base URL and key of an auditor-compatible `http` provider |
+| `STT_SOURCE_URL_HOSTS` | *(unset)* | Hosts (`*` wildcards) a job's `source_url` may point at. Unset: every submit is refused |
+| `STT_RESOURCE_URI` | *(unset)* | The stt resource URI Tunnus puts in the token `aud` (usually `<PUBLIC_URL>/api/v1/stt`); also the `endpoint_url` in discovery |
+| `STT_TUNNUS_ISSUER` | `TUNNUS_ISSUER` | Tunnus issuer URL; JWKS is read from `<issuer>/jwks`. With it and `STT_RESOURCE_URI`, Tunnus access tokens with scope `stt:use`/`stt:read` are accepted |
+| `STT_MAX_ACTIVE_JOBS` / `STT_MAX_ACTIVE_PER_OWNER` | `8` / `4` | Queued+running jobs in total / per caller; over the limit: `429` + `Retry-After` |
+| `STT_BLOCK_WINDOWS` | *(unset)* | Times the GPU-host provider takes no new jobs, e.g. `sun 09:00-13:00,wed 17:00-20:00` (`STT_BLOCK_TZ`, default `Europe/Helsinki`). A running live session blocks it too |
+| `STT_JOB_RETENTION_DAYS` | `14` | Finished job rows older than this are deleted |
 | `DEFAULT_PI_SYSTEM` | `keskuskirkko` | Identifier of the default Pi system for un-prefixed tunnel routes |
 | `DISCOVERY_SERVICE_URL` | *(unset)* | URL of central Tunnus service discovery (e.g. `https://tunnus.riihimaenseurakunta.fi/api/v1/discovery` or `http://tunnus:3000/api/v1/discovery`). When set, automatically pulls registered Pi edge instances, loop-bound tunnel ports, and venue profiles |
 | `DISCOVERY_TOKEN` | *(unset)* | Optional Bearer token for authenticating against the discovery service |
@@ -752,6 +761,20 @@ The admin token (`RELAY_API_TOKEN`) can issue narrower tokens, stored in SQLite 
 - Keys are stored encrypted with `RELAY_SECRET_KEY` and are never returned (`hasKey` only). Without that variable a destination with a key answers 503.
 - States: `off`, `starting`, `live` (5 s without exit), `retrying` (restart with backoff 2 s doubling to 60 s), `failed` (ffmpeg could not be started; no automatic retry). The stderr tail is redacted.
 - When the stream goes live (MediaMTX ready hook), every destination with `enabled` and `startWith: "stream"` is started; `startWith: "manual"` destinations wait for the `start` route. A destination whose stored key cannot be read is logged without the key and skipped. When the stream drops (notready), all of the stream's destinations are stopped.
+
+### Batch transcription (`/api/v1/stt`)
+
+A provider-independent transcription capability for the parish's services (first consumers: Sissi, Saarnavideo). Jobs are batch only and take a `source_url` (a presigned URL on an allowed host); live captions never go through the relay. Callers authenticate with a Tunnus access token (client credentials, audience `STT_RESOURCE_URI`, scope `stt:use`; `stt:read` may read), a relay token with scope `stt:use`/`stt:read`, or the env admin token. Jobs belong to the caller; another caller gets `404`.
+
+| Route | Purpose |
+|---|---|
+| `POST /api/v1/stt/jobs` | Submit `{ source_url, language?, chunk_seconds?, word_timestamps?, prompt?, client_ref?, duration_seconds? }`; `202` with a relay job id. `503` `STT_NO_PROVIDER` / `STT_BUSY_LIVE` and `429` carry `Retry-After`: callers retry later |
+| `GET /api/v1/stt/jobs/{id}` | State (`queued`, `running`, `completed`, `failed`, `cancelled`), progress; `provider_unreachable: true` when the provider is away (last known state) |
+| `GET /api/v1/stt/jobs/{id}/result?format=json\|vtt\|srt\|text\|youtube` | Result; `409` until completed |
+| `DELETE /api/v1/stt/jobs/{id}` | Cancel |
+| `GET /api/v1/stt/status`, `GET /api/v1/stt/capabilities` | Availability, formats |
+
+The relay registers itself in Tunnus discovery as `stt-batch` (type `stt`, `metadata.state` `available`, `busy` or `unavailable`) once a minute. The relay never proxies the provider's live, inference or model routes. Design: `docs/stt-tunnel-plan.md`; VPS tunnel setup: `deploy/stt-tunnel-vps.md`.
 
 ### Per-stream config
 

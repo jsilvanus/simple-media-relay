@@ -795,5 +795,82 @@ export const operations = [
         "required": true
       }
     ]
+  },
+  {
+    "operationId": "sttSubmit",
+    "method": "POST",
+    "path": "/api/v1/stt/jobs",
+    "summary": "Submit a batch transcription job (source_url only)",
+    "bearer": false,
+    "body": "application/json",
+    "parameters": []
+  },
+  {
+    "operationId": "sttStatus",
+    "method": "GET",
+    "path": "/api/v1/stt/jobs/{id}",
+    "summary": "Job status",
+    "bearer": false,
+    "body": null,
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true
+      }
+    ]
+  },
+  {
+    "operationId": "sttCancel",
+    "method": "DELETE",
+    "path": "/api/v1/stt/jobs/{id}",
+    "summary": "Cancel a job",
+    "bearer": false,
+    "body": null,
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true
+      }
+    ]
+  },
+  {
+    "operationId": "sttResult",
+    "method": "GET",
+    "path": "/api/v1/stt/jobs/{id}/result",
+    "summary": "Result of a completed job",
+    "bearer": false,
+    "body": null,
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true
+      },
+      {
+        "name": "format",
+        "in": "query",
+        "required": false
+      }
+    ]
+  },
+  {
+    "operationId": "sttCapabilityStatus",
+    "method": "GET",
+    "path": "/api/v1/stt/status",
+    "summary": "Whether a provider is available now",
+    "bearer": false,
+    "body": null,
+    "parameters": []
+  },
+  {
+    "operationId": "sttCapabilities",
+    "method": "GET",
+    "path": "/api/v1/stt/capabilities",
+    "summary": "Formats and modes",
+    "bearer": false,
+    "body": null,
+    "parameters": []
   }
 ];

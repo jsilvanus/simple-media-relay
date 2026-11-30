@@ -124,6 +124,12 @@ import { openViewerSession, closeViewerSessions, VIEWER_MODES } from './lib/view
 import { EgressSupervisor } from './lib/egress-supervisor.js';
 import { createRecordingService, reconcileInterruptedRecordings } from './lib/recording-service.js';
 import { createRecordingRouter } from './lib/recording-routes.js';
+import { createSttService } from './lib/stt-service.js';
+import { createSttRouter } from './lib/stt-routes.js';
+import { providersFromEnv } from './lib/stt-providers.js';
+import { parseBlockWindows } from './lib/stt-policy.js';
+import { createTokenVerifier } from './lib/tunnus-token.js';
+import { startSttDiscovery } from './lib/stt-discovery.js';
 import { HlsPackager } from './lib/hls-packager.js';
 import { listSizeFor } from './lib/hls-args.js';
 import {
@@ -770,6 +776,8 @@ app.get('/metrics', requireMetricsToken, (_req, res) => {
     `web_radio_relay_stream_sessions_total ${_statsCache.streamSessions.length}`,
     '# TYPE relay_translations_late_total counter',
     ...lateTranslations.entries().map(([s, n]) => `relay_translations_late_total{stream="${s}"} ${n}`),
+    '# TYPE relay_stt_jobs gauge',
+    ...Object.entries(sttService.metrics()).map(([state, n]) => `relay_stt_jobs{state="${state}"} ${n}`),
     '',
   ];
   res.type('text/plain; version=0.0.4').send(lines.join('\n'));
@@ -867,6 +875,33 @@ app.post('/api/v1/streams/:name/destinations/:id/stop', requireStreamControl, st
 // Recordings to S3 (P5.3). Scope stream:<name>:control (admin passes).
 // ---------------------------------------------------------------------------
 app.use(createRecordingRouter({ service: recordings, adminToken: RELAY_API_TOKEN, db }));
+
+// Batch transcription capability (stt): providers behind a stable /api/v1/stt contract.
+const sttProviders = providersFromEnv();
+const STT_RESOURCE_URI = process.env.STT_RESOURCE_URI || '';
+const sttIssuer = process.env.STT_TUNNUS_ISSUER || process.env.TUNNUS_ISSUER || '';
+const sttService = createSttService({
+  db,
+  providers: sttProviders,
+  hosts: process.env.STT_SOURCE_URL_HOSTS || '',
+  maxActive: Number(process.env.STT_MAX_ACTIVE_JOBS || 8),
+  maxActivePerOwner: Number(process.env.STT_MAX_ACTIVE_PER_OWNER || 4),
+  blockWindows: parseBlockWindows(process.env.STT_BLOCK_WINDOWS || ''),
+  timeZone: process.env.STT_BLOCK_TZ || 'Europe/Helsinki',
+  retentionDays: Number(process.env.STT_JOB_RETENTION_DAYS || 14),
+});
+const sttVerifier = sttIssuer && STT_RESOURCE_URI
+  ? createTokenVerifier({ issuer: sttIssuer, audience: STT_RESOURCE_URI })
+  : null;
+if (sttProviders.length) {
+  app.use(createSttRouter({
+    service: sttService,
+    adminToken: RELAY_API_TOKEN,
+    db,
+    verifier: sttVerifier ? async (t) => sttVerifier(t) : null,
+  }));
+  setInterval(() => { try { sttService.prune(); } catch { /* retried next hour */ } }, 3600000).unref();
+}
 
 // ---------------------------------------------------------------------------
 // GET /api/streams — every stream the relay knows about
@@ -1494,6 +1529,17 @@ function runArchiveMaintenance() {
 // ---------------------------------------------------------------------------
 const server = app.listen(PORT, () => {
   _loadStats();
+  if (sttProviders.length) {
+    startSttDiscovery({
+      service: sttService,
+      publicUrl: process.env.PUBLIC_URL,
+      resourceUri: STT_RESOURCE_URI,
+      discoveryUrl: process.env.DISCOVERY_SERVICE_URL || process.env.TUNNUS_DISCOVERY_URL,
+      clientId: process.env.DISCOVERY_CLIENT_ID || process.env.OIDC_CLIENT_ID,
+      clientSecret: process.env.DISCOVERY_CLIENT_SECRET || process.env.OIDC_CLIENT_SECRET,
+      token: process.env.DISCOVERY_TOKEN || process.env.TUNNUS_TOKEN,
+    });
+  }
 
   console.log(`Tuberadio API server listening on port ${PORT}`);
   console.log(`  HLS_DIR                    : ${HLS_DIR}`);

@@ -4,6 +4,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 export const SCOPE_ADMIN = 'admin';
+const STT_SCOPE = /^stt:(use|read)$/;
 const STREAM_SCOPE = /^stream:([a-z0-9_-]{1,32}):(publish|data|control|view)$/;
 
 /** sha256 hex of a token value. */
@@ -21,10 +22,10 @@ export function newTokenId() {
   return `tok_${randomBytes(6).toString('hex')}`;
 }
 
-/** True for `admin` and `stream:<name>:(publish|data|control|view)`. */
+/** True for `admin`, `stt:use`, `stt:read` and `stream:<name>:(publish|data|control|view)`. */
 export function isValidScope(scope) {
   if (typeof scope !== 'string') return false;
-  return scope === SCOPE_ADMIN || STREAM_SCOPE.test(scope);
+  return scope === SCOPE_ADMIN || STT_SCOPE.test(scope) || STREAM_SCOPE.test(scope);
 }
 
 /** `admin` allows everything; otherwise the needed scope must be listed exactly. */

@@ -83,6 +83,21 @@ export const MIGRATIONS = [
     status        TEXT NOT NULL DEFAULT 'online'
   );
   `,
+  `
+  CREATE TABLE stt_jobs (
+    job_id          TEXT PRIMARY KEY,
+    owner           TEXT NOT NULL,
+    provider        TEXT NOT NULL,
+    provider_job_id TEXT NOT NULL,
+    state           TEXT NOT NULL,
+    client_ref      TEXT,
+    error           TEXT,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    finished_at     INTEGER
+  );
+  CREATE INDEX stt_jobs_owner_state ON stt_jobs (owner, state);
+  `,
 ];
 
 // Applies every migration above the stored schema version. Throws (after a

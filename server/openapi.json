@@ -901,6 +901,61 @@
             ]
           }
         }
+      },
+      "SttJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "eta_seconds": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "provider_unreachable": {
+            "type": "boolean"
+          }
+        }
       }
     }
   },
@@ -3988,16 +4043,33 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["id"],
+                "required": [
+                  "id"
+                ],
                 "properties": {
-                  "id": { "type": "string", "example": "keskuskirkko" },
-                  "name": { "type": "string", "example": "Riihimäen Keskuskirkko" },
+                  "id": {
+                    "type": "string",
+                    "example": "keskuskirkko"
+                  },
+                  "name": {
+                    "type": "string",
+                    "example": "Riihimäen Keskuskirkko"
+                  },
                   "tunnels": {
                     "type": "object",
                     "properties": {
-                      "canva": { "type": "string", "example": "http://host.docker.internal:3010" },
-                      "picontrol": { "type": "string", "example": "http://host.docker.internal:3012" },
-                      "mcp": { "type": "string", "example": "http://host.docker.internal:3601" }
+                      "canva": {
+                        "type": "string",
+                        "example": "http://host.docker.internal:3010"
+                      },
+                      "picontrol": {
+                        "type": "string",
+                        "example": "http://host.docker.internal:3012"
+                      },
+                      "mcp": {
+                        "type": "string",
+                        "example": "http://host.docker.internal:3601"
+                      }
                     }
                   },
                   "venue": {
@@ -4013,9 +4085,15 @@
           }
         },
         "responses": {
-          "200": { "description": "Pi system updated" },
-          "201": { "description": "Pi system registered" },
-          "401": { "description": "Unauthorized" }
+          "200": {
+            "description": "Pi system updated"
+          },
+          "201": {
+            "description": "Pi system registered"
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
         }
       }
     },
@@ -4034,20 +4112,34 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["id"],
+                "required": [
+                  "id"
+                ],
                 "properties": {
-                  "id": { "type": "string" },
-                  "venue": { "type": "object" },
-                  "metadata": { "type": "object" }
+                  "id": {
+                    "type": "string"
+                  },
+                  "venue": {
+                    "type": "object"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "200": { "description": "Heartbeat accepted" },
-          "401": { "description": "Unauthorized" },
-          "404": { "description": "Pi system not found" }
+          "200": {
+            "description": "Heartbeat accepted"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "Pi system not found"
+          }
         }
       }
     },
@@ -4065,10 +4157,16 @@
                   "properties": {
                     "systems": {
                       "type": "array",
-                      "items": { "type": "object" }
+                      "items": {
+                        "type": "object"
+                      }
                     },
-                    "defaultSystem": { "type": "string" },
-                    "total": { "type": "integer" }
+                    "defaultSystem": {
+                      "type": "string"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
                   }
                 }
               }
@@ -4086,12 +4184,18 @@
             "name": "systemId",
             "in": "path",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "200": { "description": "System details and venue info" },
-          "404": { "description": "System not found" }
+          "200": {
+            "description": "System details and venue info"
+          },
+          "404": {
+            "description": "System not found"
+          }
         }
       },
       "delete": {
@@ -4107,13 +4211,21 @@
             "name": "systemId",
             "in": "path",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "200": { "description": "System deleted" },
-          "401": { "description": "Unauthorized" },
-          "404": { "description": "System not found" }
+          "200": {
+            "description": "System deleted"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "404": {
+            "description": "System not found"
+          }
         }
       }
     },
@@ -4126,12 +4238,428 @@
             "name": "systemId",
             "in": "path",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "200": { "description": "Venue profile JSON" },
-          "404": { "description": "System or venue info not found" }
+          "200": {
+            "description": "Venue profile JSON"
+          },
+          "404": {
+            "description": "System or venue info not found"
+          }
+        }
+      }
+    },
+    "/api/v1/stt/jobs": {
+      "post": {
+        "tags": [
+          "stt"
+        ],
+        "operationId": "sttSubmit",
+        "summary": "Submit a batch transcription job (source_url only)",
+        "description": "Scope stt:use (Tunnus access token with audience = the stt resource, or a relay token). Answers 503 STT_NO_PROVIDER / STT_BUSY_LIVE with Retry-After when no provider can take work now.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "source_url"
+                ],
+                "properties": {
+                  "source_url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "language": {
+                    "type": "string"
+                  },
+                  "chunk_seconds": {
+                    "type": "number",
+                    "minimum": 5,
+                    "maximum": 300
+                  },
+                  "word_timestamps": {
+                    "type": "boolean"
+                  },
+                  "prompt": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  "client_ref": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "duration_seconds": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SttJob"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input or host not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No provider or host busy with live work",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stt/jobs/{id}": {
+      "get": {
+        "tags": [
+          "stt"
+        ],
+        "operationId": "sttStatus",
+        "summary": "Job status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^stt_[0-9a-f]{24}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SttJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "stt"
+        ],
+        "operationId": "sttCancel",
+        "summary": "Cancel a job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^stt_[0-9a-f]{24}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SttJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown job or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stt/jobs/{id}/result": {
+      "get": {
+        "tags": [
+          "stt"
+        ],
+        "operationId": "sttResult",
+        "summary": "Result of a completed job",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^stt_[0-9a-f]{24}$"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "vtt",
+                "srt",
+                "text",
+                "youtube"
+              ],
+              "default": "json"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Transcript in the requested format"
+          },
+          "404": {
+            "description": "Unknown job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Job not finished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stt/status": {
+      "get": {
+        "tags": [
+          "stt"
+        ],
+        "operationId": "sttCapabilityStatus",
+        "summary": "Whether a provider is available now",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "blocked": {
+                      "type": "boolean"
+                    },
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "healthy": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/stt/capabilities": {
+      "get": {
+        "tags": [
+          "stt"
+        ],
+        "operationId": "sttCapabilities",
+        "summary": "Formats and modes",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
         }
       }
     }

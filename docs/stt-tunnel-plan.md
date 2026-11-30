@@ -1,6 +1,6 @@
 # Plan: a discoverable transcription capability, provided through the relay
 
-Status: DRAFT rev 2, 2026-11-30. Planning only; nothing here is built. Requested by Juha: the relay is becoming the tunnel guardian, so the transcription tunnel belongs here. The point is a **transcription capability that is discoverable through Tunnus**, usable by whoever needs it later, however it is provided. First consumers are the VPS media projects (Sissi, Saarnavideo), **batch only**. Tunnus-side needs are in `jsilvanus/tunnus` `docs/stt-capability-plan.md`.
+Status: BUILT 2026-11-30 (R1-R5: `server/lib/stt-*.js`, `tunnus-token.js`, tests in `server/test/stt.test.js`; never run against a real auditor, tunnel or Tunnus). T5 (tunnel spike) and T6 (first real job) are still to do, by a human. This document keeps the design. Requested by Juha: the relay is becoming the tunnel guardian, so the transcription tunnel belongs here. The point is a **transcription capability that is discoverable through Tunnus**, usable by whoever needs it later, however it is provided. First consumers are the VPS media projects (Sissi, Saarnavideo), **batch only**. Tunnus-side needs are in `jsilvanus/tunnus` `docs/stt-capability-plan.md`.
 
 Legend: **[V]** verified in code, **[U]** unverified (needs a test on real machines), **[D]** decision proposed by this plan.
 

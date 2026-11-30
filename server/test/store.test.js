@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MIGRATIONS, migrate, openStore, toPgSql, resolveDatabaseTarget } from '../lib/store.js';
 
-const TABLES = ['destinations', 'events', 'pi_systems', 'recordings', 'schema_version', 'streams', 'tokens'];
+const TABLES = ['destinations', 'events', 'pi_systems', 'recordings', 'schema_version', 'streams', 'stt_jobs', 'tokens'];
 
 function tableNames(db) {
   return db
@@ -27,7 +27,7 @@ test('in-memory store creates all tables at the latest version', () => {
   try {
     assert.deepEqual(tableNames(db), TABLES);
     assert.deepEqual(version(db), [MIGRATIONS.length]);
-    assert.equal(MIGRATIONS.length, 3);
+    assert.equal(MIGRATIONS.length, 4);
   } finally {
     close();
   }

@@ -80,6 +80,21 @@ export const PG_MIGRATIONS = [
     status        TEXT NOT NULL DEFAULT 'online'
   );
   `,
+  `
+  CREATE TABLE IF NOT EXISTS stt_jobs (
+    job_id          TEXT PRIMARY KEY,
+    owner           TEXT NOT NULL,
+    provider        TEXT NOT NULL,
+    provider_job_id TEXT NOT NULL,
+    state           TEXT NOT NULL,
+    client_ref      TEXT,
+    error           TEXT,
+    created_at      BIGINT NOT NULL,
+    updated_at      BIGINT NOT NULL,
+    finished_at     BIGINT
+  );
+  CREATE INDEX IF NOT EXISTS stt_jobs_owner_state ON stt_jobs (owner, state);
+  `,
 ];
 
 /**

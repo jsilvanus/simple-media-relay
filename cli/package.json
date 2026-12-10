@@ -1,5 +1,5 @@
 {
-  "name": "web-radio-relay-cli",
+  "name": "simple-media-relay-cli",
   "version": "1.0.0",
   "description": "Remote command-line client for the web radio relay, generated from its OpenAPI document",
   "type": "module",

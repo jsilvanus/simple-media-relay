@@ -1,4 +1,6 @@
-# web-radio-relay
+# Simer (simple-media-relay)
+
+Simer is the media relay (formerly web-radio-relay). Its brand name is Simer; the repository and npm package are `simple-media-relay`. The `web-radio-relay` CLI command, Docker image names and container names are unchanged for now; see `docs/rename-plan.md`.
 
 Web radio relay: audio, captions and translations for browsers, with a listener delay set on the server. Tuberadio, the prototype it grew from, lives in `jsilvanus/tuberadio`.
 > **Audio-only web radio relay.**  
@@ -96,8 +98,8 @@ YouTube stream
 ### 1 · Clone the repository
 
 ```bash
-git clone https://github.com/jsilvanus/web-radio-relay.git
-cd web-radio-relay
+git clone https://github.com/jsilvanus/simple-media-relay.git
+cd simple-media-relay
 ```
 
 ### 2 · Configure environment variables
@@ -272,8 +274,8 @@ ffmpeg -codecs 2>/dev/null | grep -E 'mp3|aac'
 ### 1 · Clone the repository
 
 ```bash
-git clone https://github.com/jsilvanus/web-radio-relay.git
-cd web-radio-relay
+git clone https://github.com/jsilvanus/simple-media-relay.git
+cd simple-media-relay
 ```
 
 ### 2 · Configure environment variables

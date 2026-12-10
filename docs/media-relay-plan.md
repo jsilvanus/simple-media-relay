@@ -2,7 +2,7 @@
 
 Status: DRAFT for review, 2026-11-18. Planning only; nothing here is built. Extends [`plan.md`](plan.md) (the audio-only radio plan), which stays valid: everything it lists is kept.
 
-Working name: **web-media-relay**. The repository may be renamed later; until then all routes, images and env names of web-radio-relay keep working (section 12).
+Working name: **web-media-relay**, now the repository `simple-media-relay` (brand Simer). Routes, images and env names of web-radio-relay keep working (section 12).
 
 Legend: **[V]** verified in this repo's code or a read-only check; **[U]** unverified, needs a test or an experiment; **[D]** a decision proposed by this plan (change it if you disagree).
 

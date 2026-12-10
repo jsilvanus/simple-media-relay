@@ -3,8 +3,8 @@
 # nothing but RTMP ingest is published on the host.
 services:
   nginx:
-    image: ghcr.io/${IMAGE_REPO:-jsilvanus}/web-radio-relay-nginx:${IMAGE_TAG:-latest}
-    container_name: web-radio-relay-nginx
+    image: ghcr.io/${IMAGE_REPO:-jsilvanus}/simer-nginx:${IMAGE_TAG:-latest}
+    container_name: simer-nginx
     restart: unless-stopped
     mem_limit: ${NGINX_MEM_LIMIT:-512m}   # the VPS has 4 GB shared with all apps
     environment:
@@ -27,10 +27,10 @@ services:
         condition: service_healthy
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.web-radio-relay.rule=Host(`${DOMAIN}`)"
-      - "traefik.http.routers.web-radio-relay.entrypoints=websecure"
-      - "traefik.http.routers.web-radio-relay.tls.certresolver=letsencrypt"
-      - "traefik.http.services.web-radio-relay.loadbalancer.server.port=8080"
+      - "traefik.http.routers.simer.rule=Host(`${DOMAIN}`)"
+      - "traefik.http.routers.simer.entrypoints=websecure"
+      - "traefik.http.routers.simer.tls.certresolver=letsencrypt"
+      - "traefik.http.services.simer.loadbalancer.server.port=8080"
       - "traefik.docker.network=traefik-public"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/api/health || exit 1"]
@@ -52,7 +52,7 @@ services:
   # ---------------------------------------------------------------------------
   mediamtx:
     image: bluenviron/mediamtx:1.15.1-ffmpeg
-    container_name: web-radio-relay-mediamtx
+    container_name: simer-mediamtx
     profiles: ["mediamtx"]
     restart: unless-stopped
     mem_limit: ${MEDIAMTX_MEM_LIMIT:-128m}
@@ -86,8 +86,8 @@ services:
       - traefik-public
 
   api:
-    image: ghcr.io/${IMAGE_REPO:-jsilvanus}/web-radio-relay-api:${IMAGE_TAG:-latest}
-    container_name: web-radio-relay-api
+    image: ghcr.io/${IMAGE_REPO:-jsilvanus}/simer-api:${IMAGE_TAG:-latest}
+    container_name: simer-api
     restart: unless-stopped
     mem_limit: ${API_MEM_LIMIT:-256m}
     environment:
@@ -132,7 +132,7 @@ services:
       start_period: 15s
     networks:
       - default
-      # Prometheus (riksunsrk/infra) scrapes web-radio-relay-api:3000/metrics over this network.
+      # Prometheus (riksunsrk/infra) scrapes simer-api:3000/metrics over this network.
       - traefik-public
 
 volumes:

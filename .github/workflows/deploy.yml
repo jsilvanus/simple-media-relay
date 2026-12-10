@@ -131,7 +131,7 @@ jobs:
             docker compose up -d --remove-orphans
 
             echo "Waiting for both containers to become healthy..."
-            for c in web-radio-relay-api web-radio-relay-nginx; do
+            for c in simer-api simer-nginx; do
               OK=false
               for i in $(seq 1 18); do
                 STATUS=$(docker inspect --format='{{.State.Health.Status}}' "$c" 2>/dev/null || echo missing)

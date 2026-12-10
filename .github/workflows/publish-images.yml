@@ -1,7 +1,7 @@
 name: Publish images
 
 # Builds the api and nginx images. Pull requests only build; pushes to main and
-# v* tags push to ghcr.io/jsilvanus/web-radio-relay-{api,nginx}. The deploy
+# v* tags push to ghcr.io/jsilvanus/simer-{api,nginx}. The deploy
 # itself is done from riksunsrk's deploy side (see deploy/README.md), not here.
 
 on:
@@ -45,7 +45,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/jsilvanus/web-radio-relay-${{ matrix.name }}
+          images: ghcr.io/jsilvanus/simer-${{ matrix.name }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=long

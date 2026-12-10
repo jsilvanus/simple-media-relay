@@ -141,6 +141,7 @@ import { validateEventBatch } from './lib/events.js';
 import { getConfig, putConfig, resolveViewerStream, StreamConfigError, VIEWER_KEY } from './lib/stream-config.js';
 import { createLateCounter, markLateTranslations } from './lib/translation-ingest.js';
 import { createTunnelRouter } from './lib/tunnel-proxy.js';
+import { createCanvaPagesRouter } from './lib/canva-pages.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -373,6 +374,9 @@ app.options('*', (_req, res) => res.sendStatus(204));
 // Mounted before body parsers and stream routing so large uploads and SSE pass through.
 // Supports pulling registered Pi systems and venue profiles from Tunnus Discovery API.
 // ---------------------------------------------------------------------------
+// Canva listing pages (/canva/tos, /canva/privacy, /canva/support) are served here, ahead of
+// the tunnel, so they are not forwarded to the Pi.
+app.use(createCanvaPagesRouter());
 app.use(createTunnelRouter({
   db,
   relayApiToken: RELAY_API_TOKEN,

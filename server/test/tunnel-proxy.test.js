@@ -16,7 +16,11 @@ import {
   setCanvaCorsHeaders,
   parsePiSystems,
   resolveTargetSystem,
-  createTunnelRouter
+  createTunnelRouter,
+  parseSystemTtlSeconds,
+  effectiveStatus,
+  onlineSystems,
+  DEFAULT_SYSTEM_TTL_SECONDS
 } from '../lib/tunnel-proxy.js';
 
 test('normalizeTunnelUrl handles valid and invalid URLs', () => {
@@ -802,3 +806,222 @@ test('Media relay self-registers in Tunnus Discovery and updates advertised venu
   }
 });
 
+test('parseSystemTtlSeconds defaults to 180 and accepts 0 to disable', () => {
+  assert.equal(DEFAULT_SYSTEM_TTL_SECONDS, 180);
+  assert.equal(parseSystemTtlSeconds(undefined), 180);
+  assert.equal(parseSystemTtlSeconds(null), 180);
+  assert.equal(parseSystemTtlSeconds(''), 180);
+  assert.equal(parseSystemTtlSeconds('abc'), 180);
+  assert.equal(parseSystemTtlSeconds('-5'), 180);
+  assert.equal(parseSystemTtlSeconds('60'), 60);
+  assert.equal(parseSystemTtlSeconds(90), 90);
+  assert.equal(parseSystemTtlSeconds('0'), 0);
+});
+
+test('effectiveStatus applies the TTL to lastSeenAt and keeps explicit offline', () => {
+  const now = 1_000_000;
+  const ttl = 60_000;
+  // Static config system never registered or heartbeated: stays online
+  assert.equal(effectiveStatus({ canva: 'http://x' }, now, ttl), 'online');
+  // Fresh heartbeat
+  assert.equal(effectiveStatus({ status: 'online', lastSeenAt: now - 1000 }, now, ttl), 'online');
+  // Exactly at the TTL boundary is still online
+  assert.equal(effectiveStatus({ status: 'online', lastSeenAt: now - ttl }, now, ttl), 'online');
+  // Older than the TTL is offline
+  assert.equal(effectiveStatus({ status: 'online', lastSeenAt: now - ttl - 1 }, now, ttl), 'offline');
+  // Explicit offline wins over a fresh lastSeenAt
+  assert.equal(effectiveStatus({ status: 'offline', lastSeenAt: now }, now, ttl), 'offline');
+  // TTL 0 disables the time check
+  assert.equal(effectiveStatus({ status: 'online', lastSeenAt: 0 }, now, 0), 'online');
+  // A stored lastSeenAt that is a numeric string still counts
+  assert.equal(effectiveStatus({ status: 'online', lastSeenAt: String(now - ttl - 1) }, now, ttl), 'offline');
+});
+
+test('onlineSystems drops stale and explicitly offline systems and keeps static ones', () => {
+  const now = 1_000_000;
+  const ttl = 60_000;
+  const map = new Map([
+    ['static-a', { canva: 'http://127.0.0.1:3010' }],
+    ['fresh-b', { status: 'online', lastSeenAt: now - 5_000 }],
+    ['stale-c', { status: 'online', lastSeenAt: now - ttl - 5_000 }],
+    ['unregistered-d', { status: 'offline', lastSeenAt: now }]
+  ]);
+  const online = onlineSystems(map, now, ttl);
+  assert.deepEqual([...online.keys()], ['static-a', 'fresh-b']);
+  // The input map is not modified
+  assert.equal(map.size, 4);
+});
+
+test('registration payload leaves out effectively offline systems from venues and relayed_systems', () => {
+  const now = 1_000_000;
+  const ttl = 60_000;
+  const map = new Map([
+    ['fresh-b', { name: 'Fresh', status: 'online', lastSeenAt: now - 5_000, updatedAt: now }],
+    ['stale-c', { name: 'Stale', status: 'online', lastSeenAt: now - ttl - 1, updatedAt: now }],
+    ['gone-d', { name: 'Gone', status: 'offline', lastSeenAt: now, updatedAt: now }]
+  ]);
+  const payload = buildMediaRelayRegistrationPayload(
+    { publicUrl: 'https://relay.example.org' },
+    onlineSystems(map, now, ttl),
+    'fresh-b'
+  );
+  assert.deepEqual(payload.metadata.relayed_systems, ['fresh-b']);
+  assert.deepEqual(Object.keys(payload.metadata.venues), ['fresh-b']);
+  assert.equal(payload.metadata.venues['fresh-b'].status, 'online');
+});
+
+// The mock discovery server records requests asynchronously, so wait for the expected count
+async function waitForCount(list, count, timeoutMs = 2000) {
+  const started = Date.now();
+  while (list.length < count && Date.now() - started < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+test('register, TTL expiry, heartbeat, and unregister update reported status and Tunnus promptly', async (t) => {
+  let clock = 1_700_000_000_000;
+  t.mock.method(Date, 'now', () => clock);
+
+  const puts = [];
+  const discoveryServer = http.createServer((req, res) => {
+    if (req.url === '/api/v1/discovery' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ services: [] }));
+      return;
+    }
+    if (req.url === '/api/v1/discovery/services/media-relay' && req.method === 'PUT') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        puts.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => discoveryServer.listen(0, '127.0.0.1', r));
+  const discoveryPort = discoveryServer.address().port;
+
+  const router = createTunnelRouter({
+    relayApiToken: 'test-relay-token',
+    discoveryServiceUrl: `http://127.0.0.1:${discoveryPort}/api/v1/discovery`,
+    discoveryPollIntervalSeconds: 0,
+    systemTtlSeconds: 60,
+    publicUrl: 'https://relay.example.org',
+    systems: { 'static-a': { canva: 'http://127.0.0.1:3010' } }
+  });
+  const app = express();
+  app.use(express.json());
+  app.use(router);
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const auth = { Authorization: 'Bearer test-relay-token', 'Content-Type': 'application/json' };
+
+  const statusOfSystem = async (id) => (await (await fetch(`${base}/api/v1/systems/${id}`)).json()).status;
+  const lastPutRelayed = () => puts.at(-1)?.metadata.relayed_systems;
+
+  try {
+    // Let the constructor's initial discovery pull settle, then start from a clean recorder
+    await new Promise((r) => setTimeout(r, 25));
+    puts.length = 0;
+
+    // 1. Register: online, and Tunnus is updated right away (no poll wait)
+    const regRes = await fetch(`${base}/api/v1/tunnels/register`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ id: 'sys-a', name: 'System A', tunnels: { canva: 'http://127.0.0.1:3020' } })
+    });
+    assert.equal(regRes.status, 201);
+    assert.equal((await regRes.json()).system.status, 'online');
+    await waitForCount(puts, 1);
+    assert.equal(puts.length, 1);
+    assert.deepEqual(lastPutRelayed(), ['static-a', 'sys-a']);
+    assert.equal(await statusOfSystem('sys-a'), 'online');
+
+    // 2. Time passes beyond the TTL without a heartbeat: reported offline, static system stays online
+    clock += 61_000;
+    assert.equal(await statusOfSystem('sys-a'), 'offline');
+    assert.equal(await statusOfSystem('static-a'), 'online');
+    const listed = await (await fetch(`${base}/api/v1/systems`)).json();
+    assert.equal(listed.systems.find((s) => s.id === 'sys-a').status, 'offline');
+    assert.equal(listed.systems.find((s) => s.id === 'static-a').status, 'online');
+
+    // 3. Heartbeat brings it back online and re-advertises it in Tunnus immediately
+    puts.length = 0;
+    const hbRes = await fetch(`${base}/api/v1/systems/sys-a/heartbeat`, { method: 'POST', headers: auth, body: '{}' });
+    assert.equal(hbRes.status, 200);
+    assert.equal((await hbRes.json()).status, 'online');
+    await waitForCount(puts, 1);
+    assert.equal(puts.length, 1);
+    assert.deepEqual(lastPutRelayed(), ['static-a', 'sys-a']);
+    assert.equal(await statusOfSystem('sys-a'), 'online');
+
+    // 4. A heartbeat from an already-online system does not trigger another Tunnus update
+    puts.length = 0;
+    clock += 10_000;
+    await fetch(`${base}/api/v1/systems/sys-a/heartbeat`, { method: 'POST', headers: auth, body: '{}' });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(puts.length, 0);
+
+    // 5. Unregister: offline, and Tunnus drops it from relayed_systems immediately
+    const unregRes = await fetch(`${base}/api/v1/tunnels/unregister`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ id: 'sys-a' })
+    });
+    assert.equal(unregRes.status, 200);
+    await waitForCount(puts, 1);
+    assert.equal(puts.length, 1);
+    assert.deepEqual(lastPutRelayed(), ['static-a']);
+    assert.equal(await statusOfSystem('sys-a'), 'offline');
+  } finally {
+    await new Promise((r) => server.close(r));
+    await new Promise((r) => discoveryServer.close(r));
+  }
+});
+
+test('self-registration still runs when the discovery catalog pull fails', async () => {
+  const puts = [];
+  const discoveryServer = http.createServer((req, res) => {
+    if (req.url === '/api/v1/discovery' && req.method === 'GET') {
+      res.writeHead(500).end('catalog unavailable');
+      return;
+    }
+    if (req.url === '/api/v1/discovery/services/media-relay' && req.method === 'PUT') {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        puts.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}');
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => discoveryServer.listen(0, '127.0.0.1', r));
+  const discoveryPort = discoveryServer.address().port;
+
+  const router = createTunnelRouter({
+    discoveryServiceUrl: `http://127.0.0.1:${discoveryPort}/api/v1/discovery`,
+    discoveryPollIntervalSeconds: 0,
+    systems: { 'static-a': { canva: 'http://127.0.0.1:3010' } }
+  });
+  const app = express();
+  app.use(router);
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/discovery/sync`, { method: 'POST' });
+    assert.equal(res.status, 502);
+    await waitForCount(puts, 1);
+    assert.ok(puts.length >= 1);
+    assert.deepEqual(puts.at(-1).metadata.relayed_systems, ['static-a']);
+  } finally {
+    await new Promise((r) => server.close(r));
+    await new Promise((r) => discoveryServer.close(r));
+  }
+});

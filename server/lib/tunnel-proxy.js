@@ -252,6 +252,58 @@ export function proxyToTunnel(req, res, targetBaseUrl, options = {}) {
   }
 }
 
+export const DEFAULT_SYSTEM_TTL_SECONDS = 180;
+
+/**
+ * Normalizes SYSTEM_TTL_SECONDS. Unset, empty or invalid values fall back to the default.
+ * 0 disables the TTL (systems are only offline when explicitly unregistered).
+ * @param {string|number|undefined|null} value
+ * @returns {number} seconds, >= 0
+ */
+export function parseSystemTtlSeconds(value) {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return DEFAULT_SYSTEM_TTL_SECONDS;
+  }
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : DEFAULT_SYSTEM_TTL_SECONDS;
+}
+
+/**
+ * Effective reporting status of a Pi system.
+ *  - 'offline' when it was explicitly marked offline (unregister, discovery disabled)
+ *  - 'offline' when it has a lastSeenAt older than the TTL (ttlMs > 0)
+ *  - 'online' otherwise. A system without lastSeenAt (static config never
+ *    registered or heartbeated) is online, as before.
+ *
+ * @param {{ status?: string, lastSeenAt?: number|null }} system
+ * @param {number} [now=Date.now()]
+ * @param {number} [ttlMs=0] 0 disables the TTL check
+ * @returns {'online'|'offline'}
+ */
+export function effectiveStatus(system, now = Date.now(), ttlMs = 0) {
+  if (system?.status === 'offline') return 'offline';
+  if (ttlMs > 0 && system?.lastSeenAt != null) {
+    const seen = Number(system.lastSeenAt);
+    if (Number.isFinite(seen) && now - seen > ttlMs) return 'offline';
+  }
+  return 'online';
+}
+
+/**
+ * Returns a new Map containing only the systems whose effective status is 'online'.
+ * @param {Map<string, object>} systemsMap
+ * @param {number} [now=Date.now()]
+ * @param {number} [ttlMs=0]
+ * @returns {Map<string, object>}
+ */
+export function onlineSystems(systemsMap, now = Date.now(), ttlMs = 0) {
+  const result = new Map();
+  for (const [id, system] of systemsMap.entries()) {
+    if (effectiveStatus(system, now, ttlMs) === 'online') result.set(id, system);
+  }
+  return result;
+}
+
 /**
  * Loads registered Pi systems from SQLite store.
  * @param {object} db
@@ -535,10 +587,25 @@ export function createTunnelRouter(options = {}) {
   let lastSelfRegistrationAt = null;
   let lastSelfRegistrationError = null;
 
+  // Systems whose lastSeenAt is older than the TTL are reported offline (0 disables the TTL)
+  const systemTtlSeconds = parseSystemTtlSeconds(options.systemTtlSeconds ?? process.env.SYSTEM_TTL_SECONDS);
+  const systemTtlMs = systemTtlSeconds * 1000;
+  const statusOf = (system, now = Date.now()) => effectiveStatus(system, now, systemTtlMs);
+
+  // Re-registers the media-relay service in Tunnus without waiting for the next poll
+  function scheduleSelfRegistration() {
+    if (!discoveryUrl || options.selfRegister === false) return;
+    selfRegisterMediaRelay().catch(() => {});
+  }
+
   async function selfRegisterMediaRelay() {
     if (!discoveryUrl) return { ok: false, error: 'DISCOVERY_SERVICE_URL is not configured' };
     try {
-      const payload = buildMediaRelayRegistrationPayload(options, systems, defaultSystemId);
+      const payload = buildMediaRelayRegistrationPayload(
+        options,
+        onlineSystems(systems, Date.now(), systemTtlMs),
+        defaultSystemId
+      );
       const res = await registerMediaRelayService({
         discoveryUrl,
         payload,
@@ -607,6 +674,12 @@ export function createTunnelRouter(options = {}) {
     } catch (err) {
       lastDiscoveryError = err.message;
       console.warn(`[discovery] Failed to pull discovery catalog from ${discoveryUrl}:`, err.message);
+      // The periodic self-registration must not depend on the catalog pull succeeding
+      if (options.selfRegister !== false) {
+        await selfRegisterMediaRelay().catch((selfErr) => {
+          console.warn('[discovery] Failed to update media-relay self-registration in Tunnus:', selfErr.message);
+        });
+      }
       return { ok: false, error: err.message };
     }
   }
@@ -697,6 +770,7 @@ export function createTunnelRouter(options = {}) {
 
     systems.set(id, systemRecord);
     if (db) saveStoredSystem(db, systemRecord);
+    scheduleSelfRegistration();
 
     const isNew = !existing || !existing.registeredAt;
     res.status(isNew ? 201 : 200).json({
@@ -705,7 +779,7 @@ export function createTunnelRouter(options = {}) {
       system: {
         id,
         name: systemRecord.name,
-        status: systemRecord.status,
+        status: statusOf(systemRecord, now),
         tunnels: {
           canva: systemRecord.canva || null,
           picontrol: systemRecord.picontrol || null,
@@ -742,6 +816,7 @@ export function createTunnelRouter(options = {}) {
     }
 
     const now = Date.now();
+    const wasOffline = statusOf(system, now) === 'offline';
     system.lastSeenAt = now;
     system.status = 'online';
     if (req.body?.venue) system.venue = req.body.venue;
@@ -749,6 +824,7 @@ export function createTunnelRouter(options = {}) {
     system.updatedAt = now;
 
     if (db) saveStoredSystem(db, system);
+    if (wasOffline) scheduleSelfRegistration();
 
     res.json({ ok: true, id, status: 'online', lastSeenAt: now });
   });
@@ -772,6 +848,7 @@ export function createTunnelRouter(options = {}) {
     system.status = 'offline';
     system.updatedAt = Date.now();
     if (db) saveStoredSystem(db, system);
+    scheduleSelfRegistration();
 
     res.json({ ok: true, unregistered: true, id, status: 'offline' });
   });
@@ -804,11 +881,12 @@ export function createTunnelRouter(options = {}) {
   // List all registered systems with venue summary
   router.get('/api/v1/systems', (_req, res) => {
     const result = [];
+    const now = Date.now();
     for (const [id, s] of systems.entries()) {
       result.push({
         id,
         name: s.name || id,
-        status: s.status || 'online',
+        status: statusOf(s, now),
         tunnels: {
           canva: s.canva || null,
           picontrol: s.picontrol || null,
@@ -834,7 +912,7 @@ export function createTunnelRouter(options = {}) {
     res.json({
       id,
       name: s.name || id,
-      status: s.status || 'online',
+      status: statusOf(s),
       tunnels: {
         canva: s.canva || null,
         picontrol: s.picontrol || null,

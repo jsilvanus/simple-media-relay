@@ -164,6 +164,7 @@ export function piExportTarget(id, label, organization, publicBaseUrl) {
     id,
     name: `Pi - ${description}: ${label} (${organization})`,
     description,
+    venue: label,
     category: 'av',
     aspect_ratio: '16:9',
     resolution: { width: 1920, height: 1080 },

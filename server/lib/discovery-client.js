@@ -159,9 +159,11 @@ function venueLabelOf(id, system) {
  * the gateway push (target "piprogram") through the relay's Canva route.
  */
 export function piExportTarget(id, label, organization, publicBaseUrl) {
+  const description = `AV-järjestelmä: ${label}`;
   return {
     id,
-    name: `Pi - AV-järjestelmä: ${label} (${organization})`,
+    name: `Pi - ${description} (${organization})`,
+    description,
     category: 'av',
     aspect_ratio: '16:9',
     resolution: { width: 1920, height: 1080 },

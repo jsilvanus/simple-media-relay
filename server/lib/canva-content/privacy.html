@@ -6,11 +6,13 @@
 
 <h2>What we process</h2>
 <ul>
-  <li><strong>Sign-in data:</strong> when you sign in with the church's Tunnus sign-in service, we receive your name and email address from it. The app's gateway saves your name or email as the <em>creator</em> of each presentation you send, so that the operators can see who prepared it.</li>
+  <li><strong>Creator identifier:</strong> when you publish from the Canva app you must sign in with the church's Tunnus sign-in service. The service gives the app an identifier for your Tunnus account. The system does not store your name or your email address. Instead it gives you a random identifier (a UUID) and stores only that identifier with each presentation you send, so that the operators can see which creator a presentation belongs to.</li>
+  <li><strong>Mapping between identifiers:</strong> the link between your random identifier and your Tunnus account, and the Canva user identifier if you used the Canva app, is kept on the church's own Pi device. It is kept only while at least one presentation refers to your identifier.</li>
   <li><strong>Canva account identifiers:</strong> the Canva user and team identifiers that come with your Canva session. We check them on each request to confirm that you are allowed to use the service.</li>
-  <li><strong>Content you send:</strong> the slides, images, text and settings you send from Canva. This content is stored in the presentation library of the display system until it is removed, and it is shown on the displays.</li>
+  <li><strong>Content you send:</strong> the slides, images, text and settings you send from Canva. This content is stored in the presentation library of the display system until it is removed, and it is shown on the displays. Content you send must not contain personal data of other people that is not needed for the service.</li>
   <li><strong>Connection data:</strong> your IP address and request details, kept in server logs and passed on with each request for security and operation.</li>
 </ul>
+
 <p>The app does not use advertising or tracking cookies.</p>
 
 <h2>Why and on what basis</h2>
@@ -18,20 +20,24 @@
 
 <h2>Retention</h2>
 <ul>
-  <li><strong>Server logs</strong> are kept for a limited period set by the controller and are then deleted.</li>
-  <li><strong>Presentations and their creator name or email</strong> remain in the presentation library until an operator removes them.</li>
+  <li>Server logs, including IP addresses, are kept for 30 days and then deleted.</li>
+  <li>The link between your random identifier and your Tunnus account is removed when your Tunnus account is deleted. Otherwise it is kept while at least one presentation still refers to your identifier, and removed once none does.</li>
+  <li>Presentations remain in the presentation library until an operator removes them. A presentation keeps only the random identifier after the link is removed, and that identifier then no longer points to anyone.</li>
 </ul>
+
+<h2>Erasing your data</h2>
+<p>Your link is erased automatically when your Tunnus account is deleted. You can also ask the controller to erase the link between your identifier and your account. The controller removes it manually. Ask using the details on the support page.</p>
 
 <h2>Sharing and service providers</h2>
 <p>Personal data is not sold and is not shared for third parties' own purposes. The following parties process data on our behalf or as part of the service:</p>
 <ul>
-  <li><strong>Canva:</strong> the app runs inside Canva, so content you create in Canva is processed under Canva's own terms and privacy policy.</li>
-  <li><strong>Tunnus:</strong> the church's sign-in service. Its privacy notice applies to the sign-in.</li>
+  <li><strong>Canva:</strong> the app runs inside Canva, so content you create in Canva is processed under Canva's own terms and privacy policy. The Canva terms apply to your use of the Canva app.</li>
+  <li><strong>Tunnus:</strong> the church's sign-in service. Its privacy notice applies to the sign-in. The service checks your sign-in status and sends the controller's systems a notice when your account is deleted, disabled or enabled.</li>
   <li><strong>Hosting:</strong> the servers of the relay and of the display system are operated by the controller or its hosting provider.</li>
 </ul>
 
 <h2>Your rights</h2>
-<p>You have the right to access, correct or erase your personal data, to restrict or object to processing, and to lodge a complaint with the Finnish Data Protection Ombudsman (tietosuojavaltuutettu). To use your rights, contact us using the details on the <a href="/canva/support">support page</a>.</p>
+<p>You have the right to access, correct or erase your personal data, to restrict or object to processing, and to lodge a complaint with the Finnish Data Protection Ombudsman (tietosuojavaltuutettu). To use your rights, contact us using the details on the support page.</p>
 
 <h2>Changes</h2>
 <p>We may update this policy. The current version is always published at this address.</p>

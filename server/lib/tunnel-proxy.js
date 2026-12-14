@@ -394,6 +394,13 @@ export function deleteStoredSystem(db, id) {
  * @param {{ relayApiToken?: string, registrationToken?: string, db?: object }} options
  * @returns {{ authorized: boolean, status?: number, error?: string, role?: string, token?: object }}
  */
+/** Stores the Pi component kind ("program" or "graphics") in metadata.kind when a Pi sends one. */
+function withPiKind(metadata, kind) {
+  const normalized = String(kind || '').toLowerCase();
+  if (normalized !== 'program' && normalized !== 'graphics') return metadata;
+  return { ...(metadata && typeof metadata === 'object' ? metadata : {}), kind: normalized };
+}
+
 export function verifyRegistrationAuth(req, { relayApiToken = '', registrationToken = '', db = null } = {}) {
   const given = bearerToken(req.headers.authorization);
   if (!given) return { authorized: false, status: 401, error: 'Unauthorized: Bearer token required' };
@@ -761,7 +768,7 @@ export function createTunnelRouter(options = {}) {
       picontrol: picontrolUrl || (existing ? existing.picontrol : ''),
       mcp: mcpUrl || (existing ? existing.mcp : ''),
       venue: body.venue !== undefined ? body.venue : (existing ? existing.venue : null),
-      metadata: body.metadata !== undefined ? body.metadata : (existing ? existing.metadata : null),
+      metadata: withPiKind(body.metadata !== undefined ? body.metadata : (existing ? existing.metadata : null), body.kind),
       registeredAt: existing?.registeredAt || now,
       updatedAt: now,
       lastSeenAt: now,

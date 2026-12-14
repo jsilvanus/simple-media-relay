@@ -1025,3 +1025,22 @@ test('self-registration still runs when the discovery catalog pull fails', async
     await new Promise((r) => discoveryServer.close(r));
   }
 });
+
+test('Pi systems are named "Pi - Program|Graphics <Venue> (<Org>)" and PiGraphics gets its own export target', () => {
+  const now = 1_000_000;
+  const map = new Map([
+    ['keskuskirkko', { name: 'Keskuskirkko', status: 'online', lastSeenAt: now, updatedAt: now, metadata: { kind: 'program' } }],
+    ['keskuskirkko-graphics', { name: 'PiGraphics', status: 'online', lastSeenAt: now, updatedAt: now, metadata: { kind: 'graphics' } }]
+  ]);
+  const payload = buildMediaRelayRegistrationPayload({ publicUrl: 'https://relay.example.org' }, onlineSystems(map, now, 60_000), 'keskuskirkko');
+  const names = payload.metadata.export_targets.map((t) => t.name);
+  assert.deepEqual(names, [
+    'Pi - Program Keskuskirkko (Riihimäen seurakunta)',
+    'Pi - Graphics Keskuskirkko (Riihimäen seurakunta)'
+  ]);
+  const graphics = payload.metadata.export_targets[1];
+  assert.equal(graphics.id, 'pigraphics-stream');
+  assert.equal(graphics.category, 'graphics');
+  assert.equal(graphics.ingest.url, 'https://relay.example.org/pi/keskuskirkko-graphics/canva/api/v1/graphics/canva/push');
+  assert.equal(payload.metadata.venues['keskuskirkko-graphics'].kind, 'graphics');
+});

@@ -153,31 +153,59 @@ function venueLabelOf(id, system) {
   return id.charAt(0).toUpperCase() + id.slice(1);
 }
 
+/** Pi component kinds a system can register as. Program is the default for older registrations. */
+export const PI_KINDS = Object.freeze({ program: 'Program', graphics: 'Graphics' });
+
 /**
- * Canva export target for one Pi system, shaped like Sissi's export targets. The Pi
- * is a single AV system and takes one landscape PNG at 1920x1080 per push, sent to
- * the gateway push (target "piprogram") through the relay's Canva route.
+ * Display name for a Pi system, following "Pi - <Graphics|Program> <Venue> (<Org>)".
+ * @param {'program'|'graphics'} kind
+ * @param {string} venue Venue label, e.g. "Keskuskirkko"
+ * @param {string} organization e.g. "Riihimäen seurakunta"
  */
-export function piExportTarget(id, label, organization, publicBaseUrl) {
-  const description = 'AV-järjestelmä';
+export function piSystemName(kind, venue, organization) {
+  const kindLabel = PI_KINDS[kind] ?? PI_KINDS.program;
+  return `Pi - ${kindLabel} ${venue} (${organization})`;
+}
+
+/** The kind a Pi system registered as: from metadata.kind, else program. */
+export function piKindOf(system) {
+  const kind = String(system?.metadata?.kind || '').toLowerCase();
+  return kind === 'graphics' ? 'graphics' : 'program';
+}
+
+/** Venue id for a system: a graphics system is named "<venue>-graphics", so the suffix is dropped. */
+function venueIdOf(id, kind) {
+  return kind === 'graphics' ? String(id).replace(/-graphics$/, '') : id;
+}
+
+/**
+ * Canva export target for one Pi system, shaped like Sissi's export targets. A program Pi takes one landscape
+ * PNG at 1920x1080 per push, sent to the gateway push (target "piprogram"). A graphics Pi (PiGraphics, ATEM)
+ * takes the same PNG for an ATEM graphic and is listed as category "graphics", id "pigraphics-stream".
+ * Both go through the relay's Canva route for that Pi.
+ */
+export function piExportTarget(id, label, organization, publicBaseUrl, kind = 'program') {
+  const isGraphics = kind === 'graphics';
+  const kindLabel = PI_KINDS[isGraphics ? 'graphics' : 'program'];
   return {
-    id,
-    name: `Pi - ${description}: ${label} (${organization})`,
-    description,
+    id: isGraphics ? 'pigraphics-stream' : id,
+    name: piSystemName(isGraphics ? 'graphics' : 'program', label, organization),
+    description: `${kindLabel} ${label}`,
     venue: label,
-    category: 'av',
+    category: isGraphics ? 'graphics' : 'av',
     aspect_ratio: '16:9',
     resolution: { width: 1920, height: 1080 },
     formats: ['png'],
     multi_page: false,
-    // Pi publishing goes through the gateway push. Through the relay, /pi/<id>/canva/<rest>
-    // is rewritten to /<rest> on the Pi (tunnel-proxy.js), so this reaches /api/v1/canva/push.
+    // Through the relay, /pi/<id>/canva/<rest> is rewritten to /<rest> on the Pi (tunnel-proxy.js).
     ingest: {
-      url: `${publicBaseUrl}/pi/${id}/canva/api/v1/canva/push`,
+      url: isGraphics
+        ? `${publicBaseUrl}/pi/${id}/canva/api/v1/graphics/canva/push`
+        : `${publicBaseUrl}/pi/${id}/canva/api/v1/canva/push`,
       method: 'POST',
       content_type: 'application/json',
     },
-    body_defaults: { target: 'piprogram' },
+    body_defaults: isGraphics ? {} : { target: 'piprogram' },
   };
 }
 
@@ -202,13 +230,15 @@ export function buildMediaRelayRegistrationPayload(options = {}, systemsMap = ne
   const venuesObj = {};
   const exportTargets = [];
   for (const [id, s] of systemsMap.entries()) {
-    // The Pi names itself "Pi (<org>)" already; only add the organization when it is missing.
-    const base = String(s.name || id);
-    const displayName = base.includes(organization) ? base : `${base} (${organization})`;
+    const kind = piKindOf(s);
+    const venueId = venueIdOf(id, kind);
+    const label = venueLabelOf(venueId, s);
+    const displayName = piSystemName(kind, label, organization);
     venuesObj[id] = {
       name: displayName,
       organization,
       display_name: displayName,
+      kind,
       canva_url: `${publicBaseUrl}/pi/${id}/canva`,
       control_url: `${publicBaseUrl}/pi/${id}/control`,
       mcp_url: `${publicBaseUrl}/pi/${id}/mcp`,
@@ -216,7 +246,7 @@ export function buildMediaRelayRegistrationPayload(options = {}, systemsMap = ne
       has_venue_profile: Boolean(s.venue),
       updated_at: s.updatedAt || Date.now(),
     };
-    exportTargets.push(piExportTarget(id, venueLabelOf(id, s), organization, publicBaseUrl));
+    exportTargets.push(piExportTarget(id, label, organization, publicBaseUrl, kind));
   }
 
   return {

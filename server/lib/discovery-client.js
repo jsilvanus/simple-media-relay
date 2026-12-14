@@ -144,6 +144,35 @@ export function mapDiscoveryToPiSystems(discoveryData) {
   return systems;
 }
 
+const DEFAULT_ORGANIZATION = 'Riihimäen seurakunta';
+
+/** Venue label for a Pi system: its venue profile name, else the id capitalised (keskuskirkko -> Keskuskirkko). */
+function venueLabelOf(id, system) {
+  const fromProfile = system?.venue && typeof system.venue === 'object' ? system.venue.name : '';
+  if (typeof fromProfile === 'string' && fromProfile.trim()) return fromProfile.trim();
+  return id.charAt(0).toUpperCase() + id.slice(1);
+}
+
+/**
+ * Canva export target for one Pi system, shaped like Sissi's export targets. The Pi
+ * is a single AV system, so it takes one landscape PNG at 1920x1080 per push.
+ * Resolution, formats and ingest path are the relay's defaults for the Pi and must
+ * be confirmed against the Pi gateway's Canva ingest before Canva relies on them.
+ */
+export function piExportTarget(id, label, organization, publicBaseUrl) {
+  return {
+    id,
+    name: `Pi - AV-järjestelmä: ${label} (${organization})`,
+    category: 'av',
+    aspect_ratio: '16:9',
+    resolution: { width: 1920, height: 1080 },
+    formats: ['png'],
+    multi_page: false,
+    ingest: { url: `${publicBaseUrl}/pi/${id}/canva`, method: 'POST', content_type: 'application/json' },
+    body_defaults: { systemId: id },
+  };
+}
+
 /**
  * Builds the media-relay registration payload for Tunnus Discovery.
  *
@@ -161,10 +190,17 @@ export function buildMediaRelayRegistrationPayload(options = {}, systemsMap = ne
     }`
   ).replace(/\/+$/, '');
 
+  const organization = options.organization || process.env.DISCOVERY_ORGANIZATION || DEFAULT_ORGANIZATION;
   const venuesObj = {};
+  const exportTargets = [];
   for (const [id, s] of systemsMap.entries()) {
+    // The Pi names itself "Pi (<org>)" already; only add the organization when it is missing.
+    const base = String(s.name || id);
+    const displayName = base.includes(organization) ? base : `${base} (${organization})`;
     venuesObj[id] = {
-      name: s.name || id,
+      name: displayName,
+      organization,
+      display_name: displayName,
       canva_url: `${publicBaseUrl}/pi/${id}/canva`,
       control_url: `${publicBaseUrl}/pi/${id}/control`,
       mcp_url: `${publicBaseUrl}/pi/${id}/mcp`,
@@ -172,6 +208,7 @@ export function buildMediaRelayRegistrationPayload(options = {}, systemsMap = ne
       has_venue_profile: Boolean(s.venue),
       updated_at: s.updatedAt || Date.now(),
     };
+    exportTargets.push(piExportTarget(id, venueLabelOf(id, s), organization, publicBaseUrl));
   }
 
   return {
@@ -196,6 +233,8 @@ export function buildMediaRelayRegistrationPayload(options = {}, systemsMap = ne
         control: '/pi/:systemId/control',
         mcp: '/pi/:systemId/mcp',
       },
+      organization,
+      export_targets: exportTargets,
       default_system: defaultSystemId,
       stream_url: `${publicBaseUrl}/hls/stream.m3u8`,
       updated_at: new Date().toISOString(),

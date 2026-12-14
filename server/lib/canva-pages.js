@@ -54,7 +54,7 @@ export function renderCanvaPage(fileName, title, env = process.env) {
     Object.prototype.hasOwnProperty.call(values, key) ? escapeHtml(values[key]) : match);
   const brand = escapeHtml(values.BRAND_NAME);
   return `<!DOCTYPE html>
-<html lang="fi">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

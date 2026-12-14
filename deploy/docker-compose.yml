@@ -116,6 +116,10 @@ services:
       CANVA_TUNNEL_URL: "${CANVA_TUNNEL_URL:-http://host.docker.internal:3010}"
       PICONTROL_TUNNEL_URL: "${PICONTROL_TUNNEL_URL:-http://host.docker.internal:3012}"
       PICONTROL_MCP_TUNNEL_URL: "${PICONTROL_MCP_TUNNEL_URL:-http://host.docker.internal:3601}"
+      # Canva listing pages (/canva/tos, /canva/privacy, /canva/support).
+      CONTROLLER_NAME: "${CONTROLLER_NAME:-Riihimäen seurakunta}"
+      SUPPORT_CONTACT_NAME: "${SUPPORT_CONTACT_NAME:-}"
+      SUPPORT_CONTACT_EMAIL: "${SUPPORT_CONTACT_EMAIL:-}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

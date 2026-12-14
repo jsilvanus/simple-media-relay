@@ -1,6 +1,6 @@
 name: Deploy to church VPS
 
-# Runs after "Publish images" succeeds on main, or by hand with an image tag.
+# Manual only (workflow_dispatch) with an image tag. It never runs on a push or after a build.
 # The `production-riihimaki` environment gates it behind its required reviewers.
 # Copies deploy/docker-compose.yml and mediamtx/mediamtx.yml to the VPS, writes .env from the settings
 # below, pulls the images and starts the stack as `appdeploy`.
@@ -21,10 +21,6 @@ name: Deploy to church VPS
 #   put them in ${DEPLOY_PATH}/certs (rtmps.crt, rtmps.key) by hand.
 
 on:
-  workflow_run:
-    workflows: ['Publish images']
-    types: [completed]
-    branches: [main]
   workflow_dispatch:
     inputs:
       image_tag:
@@ -38,18 +34,17 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production-riihimaki
     permissions:
       contents: read
     env:
-      IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.image_tag || format('sha-{0}', github.event.workflow_run.head_sha) }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
 
       - name: Copy compose and MediaMTX files
         uses: appleboy/scp-action@v0.1.7

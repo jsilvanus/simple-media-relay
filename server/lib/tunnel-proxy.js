@@ -208,6 +208,12 @@ export function proxyToTunnel(req, res, targetBaseUrl, options = {}) {
       }
     }
 
+    // Redirects from the upstream are relative to the path it saw. Traefik strips the
+    // subpath (e.g. /relay) and sets X-Forwarded-Prefix, so put the prefix back.
+    if (proxyRes.headers.location) {
+      res.setHeader('location', prefixRedirectLocation(proxyRes.headers.location, req.headers['x-forwarded-prefix']));
+    }
+
     if (options.isCanva) {
       setCanvaCorsHeaders(res, req.headers.origin);
     }
@@ -540,6 +546,19 @@ export function resolveTargetSystem(req, systemsMap, defaultSystemId) {
  * }} options
  * @returns {express.Router}
  */
+/**
+ * Put a subpath prefix (from X-Forwarded-Prefix) back onto a relative redirect Location.
+ * Absolute URLs, protocol-relative URLs and locations that already carry the prefix are
+ * returned unchanged.
+ */
+export function prefixRedirectLocation(location, prefix = '') {
+  const p = String(prefix || '').replace(/\/+$/, '');
+  if (!p || typeof location !== 'string') return location;
+  if (!location.startsWith('/') || location.startsWith('//')) return location;
+  if (location === p || location.startsWith(`${p}/`) || location.startsWith(`${p}?`)) return location;
+  return `${p}${location}`;
+}
+
 export function createTunnelRouter(options = {}) {
   const router = express.Router();
   const db = options.db || null;

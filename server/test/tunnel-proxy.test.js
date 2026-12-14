@@ -1025,3 +1025,15 @@ test('self-registration still runs when the discovery catalog pull fails', async
     await new Promise((r) => discoveryServer.close(r));
   }
 });
+
+test('prefixRedirectLocation puts the forwarded subpath back on relative redirects', async () => {
+  const { prefixRedirectLocation } = await import('../lib/tunnel-proxy.js');
+  assert.equal(prefixRedirectLocation('/canva/', '/relay'), '/relay/canva/');
+  assert.equal(prefixRedirectLocation('/canva/', '/relay/'), '/relay/canva/');
+  assert.equal(prefixRedirectLocation('/relay/canva/', '/relay'), '/relay/canva/');
+  assert.equal(prefixRedirectLocation('/relay?x=1', '/relay'), '/relay?x=1');
+  assert.equal(prefixRedirectLocation('https://example.org/canva/', '/relay'), 'https://example.org/canva/');
+  assert.equal(prefixRedirectLocation('//example.org/x', '/relay'), '//example.org/x');
+  assert.equal(prefixRedirectLocation('/canva/', ''), '/canva/');
+  assert.equal(prefixRedirectLocation('/canva/', undefined), '/canva/');
+});

@@ -155,9 +155,8 @@ function venueLabelOf(id, system) {
 
 /**
  * Canva export target for one Pi system, shaped like Sissi's export targets. The Pi
- * is a single AV system, so it takes one landscape PNG at 1920x1080 per push.
- * Resolution, formats and ingest path are the relay's defaults for the Pi and must
- * be confirmed against the Pi gateway's Canva ingest before Canva relies on them.
+ * is a single AV system and takes one landscape PNG at 1920x1080 per push, sent to
+ * the gateway push (target "piprogram") through the relay's Canva route.
  */
 export function piExportTarget(id, label, organization, publicBaseUrl) {
   return {
@@ -168,8 +167,14 @@ export function piExportTarget(id, label, organization, publicBaseUrl) {
     resolution: { width: 1920, height: 1080 },
     formats: ['png'],
     multi_page: false,
-    ingest: { url: `${publicBaseUrl}/pi/${id}/canva`, method: 'POST', content_type: 'application/json' },
-    body_defaults: { systemId: id },
+    // Pi publishing goes through the gateway push. Through the relay, /pi/<id>/canva/<rest>
+    // is rewritten to /<rest> on the Pi (tunnel-proxy.js), so this reaches /api/v1/canva/push.
+    ingest: {
+      url: `${publicBaseUrl}/pi/${id}/canva/api/v1/canva/push`,
+      method: 'POST',
+      content_type: 'application/json',
+    },
+    body_defaults: { target: 'piprogram' },
   };
 }
 

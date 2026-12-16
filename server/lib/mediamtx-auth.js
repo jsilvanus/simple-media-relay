@@ -98,3 +98,40 @@ export function decide(req, { lookupToken, internalSecret = '', internalCidrs = 
 
   return { allow: false, reason: `action ${String(action)} is not allowed` };
 }
+
+/**
+ * Async variant of `decide` that also accepts Tunnus service-to-service JWTs
+ * via `verifyToken(token)` when a 3-part JWT is presented and not in the local store.
+ *
+ * @param {Parameters<typeof decide>[0]} req
+ * @param {Parameters<typeof decide>[1] & { verifyToken?: ((token: string) => Promise<{ ok: boolean, scopes?: string[], reason?: string }>) | null }} deps
+ * @returns {Promise<{ allow: boolean, reason: string }>}
+ */
+export async function decideAsync(req, { lookupToken, verifyToken = null, internalSecret = '', internalCidrs = [], nowMs }) {
+  const syncResult = decide(req, { lookupToken, internalSecret, internalCidrs, nowMs });
+  if (syncResult.allow || !verifyToken) return syncResult;
+
+  const { action, path, query = '', password } = req || {};
+  const match = PATH_RE.exec(typeof path === 'string' ? path : '');
+  if (!match || match[2] === '-cc') return syncResult;
+  const name = match[1];
+
+  if (action !== 'publish' && action !== 'read' && action !== 'playback') return syncResult;
+
+  const token = presentedToken(query, password);
+  if (!token || token.split('.').length !== 3) return syncResult;
+
+  const needed = action === 'publish' ? `stream:${name}:publish` : `stream:${name}:view`;
+  try {
+    const verified = await verifyToken(token);
+    if (!verified?.ok) {
+      return { allow: false, reason: `tunnus token rejected: ${verified?.reason || 'invalid'}` };
+    }
+    if (!scopeAllows(verified.scopes, needed)) {
+      return { allow: false, reason: `tunnus token lacks ${needed}` };
+    }
+    return { allow: true, reason: action === 'publish' ? 'publish allowed (tunnus)' : 'read with view token (tunnus)' };
+  } catch {
+    return { allow: false, reason: 'tunnus token verification failed' };
+  }
+}

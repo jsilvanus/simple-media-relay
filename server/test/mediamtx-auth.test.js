@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, ipInCidr, parseCidr } from '../lib/mediamtx-auth.js';
+import { decide, decideAsync, ipInCidr, parseCidr } from '../lib/mediamtx-auth.js';
 
 const NOW = 1_700_000_000_000;
 const SECRET = 'internal-secret-value-0123456789';
@@ -129,4 +129,53 @@ test('ipInCidr: table of addresses', () => {
   for (const [ip, cidr, expected] of table) {
     assert.equal(ipInCidr(ip, cidr), expected, `${ip} in ${cidr}`);
   }
+});
+
+test('decideAsync accepts Tunnus JWT with stream:<name>:publish or admin scope', async () => {
+  const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzY29wZSI6InN0cmVhbTprZXNrdXM6cHVibGlzaCJ9.sig';
+  const baseDeps = {
+    lookupToken: (t) => TOKENS[t] || null,
+    internalSecret: SECRET,
+    internalCidrs: CIDRS,
+    nowMs: NOW,
+  };
+
+  const allowed = await decideAsync(
+    { action: 'publish', path: 'live/keskus', query: `token=${jwt}`, ip: '203.0.113.5' },
+    { ...baseDeps, verifyToken: async () => ({ ok: true, scopes: ['stream:keskus:publish'] }) },
+  );
+  assert.equal(allowed.allow, true);
+
+  const adminAllowed = await decideAsync(
+    { action: 'publish', path: 'live/other', password: jwt, ip: '203.0.113.5' },
+    { ...baseDeps, verifyToken: async () => ({ ok: true, scopes: ['admin'] }) },
+  );
+  assert.equal(adminAllowed.allow, true);
+
+  const wrongScope = await decideAsync(
+    { action: 'publish', path: 'live/keskus', query: `token=${jwt}`, ip: '203.0.113.5' },
+    { ...baseDeps, verifyToken: async () => ({ ok: true, scopes: ['stream:other:publish'] }) },
+  );
+  assert.equal(wrongScope.allow, false);
+
+  const rejected = await decideAsync(
+    { action: 'publish', path: 'live/keskus', query: `token=${jwt}`, ip: '203.0.113.5' },
+    { ...baseDeps, verifyToken: async () => ({ ok: false, reason: 'bad_signature' }) },
+  );
+  assert.equal(rejected.allow, false);
+
+  // Local opaque tokens still work without calling verifyToken
+  let verifierCalled = false;
+  const localAllowed = await decideAsync(
+    { action: 'publish', path: 'live/keskus', query: `token=${TK.good}`, ip: '203.0.113.5' },
+    {
+      ...baseDeps,
+      verifyToken: async () => {
+        verifierCalled = true;
+        return { ok: false };
+      },
+    },
+  );
+  assert.equal(localAllowed.allow, true);
+  assert.equal(verifierCalled, false);
 });

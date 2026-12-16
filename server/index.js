@@ -102,7 +102,7 @@ import { spawn } from 'child_process';
 import { requireBearer, requireScope, tokensEqual } from './lib/auth.js';
 import { openStore } from './lib/store.js';
 import { createToken, findTokenByValue, listTokens, revokeToken, validateTokenRequest } from './lib/tokens.js';
-import { decide } from './lib/mediamtx-auth.js';
+import { decideAsync } from './lib/mediamtx-auth.js';
 import { createS3Client, s3ConfigFromEnv } from './lib/s3.js';
 import { createAssetStore } from './lib/assets.js';
 import { registerAssetRoutes } from './lib/asset-routes.js';
@@ -166,6 +166,13 @@ const STATS_FILE = process.env.STATS_FILE || '/var/www/radio/stats/stats.json';
 const STATS_SESSION_DAYS = Number(process.env.STATS_SESSION_DAYS) || 90;
 /** Bearer token for the control API (/api/v1). Unset = control routes answer 503. */
 const RELAY_API_TOKEN = process.env.RELAY_API_TOKEN || '';
+/** Optional Tunnus OIDC issuer for verifying service-to-service JWTs on publish & control routes. */
+const TUNNUS_ISSUER = process.env.TUNNUS_ISSUER || '';
+const TUNNUS_AUDIENCE = process.env.TUNNUS_AUDIENCE || process.env.RELAY_RESOURCE_URI || 'media-relay';
+const TUNNUS_JWKS_URL = process.env.TUNNUS_JWKS_URL || undefined;
+const relayTokenVerifier = TUNNUS_ISSUER
+  ? createTokenVerifier({ issuer: TUNNUS_ISSUER, audience: TUNNUS_AUDIENCE, jwksUrl: TUNNUS_JWKS_URL })
+  : null;
 /** Secret for /internal/* hooks. Also the internal secret that `-cc` captioner publishes must present. */
 const HOOK_SECRET = process.env.HOOK_SECRET || '';
 /** When not "on", /internal/publish-auth answers 200 for every publish (default). */
@@ -815,7 +822,7 @@ app.get('/api/v1/streams/:name', requireToken, streamFromRequest, (req, res) => 
 // Egress destinations (P4.1, P4.3). Scope stream:<name>:control (admin passes).
 // Responses never contain a stream key; errors never contain one either.
 // ---------------------------------------------------------------------------
-const requireStreamControl = requireScope((req) => `stream:${req.params.name}:control`, { adminToken: RELAY_API_TOKEN, db });
+const requireStreamControl = requireScope((req) => `stream:${req.params.name}:control`, { adminToken: RELAY_API_TOKEN, db, verifier: relayTokenVerifier });
 
 /** Maps errors from the destination helpers to a status; anything else is a 500 without details. */
 function destinationRoute(handler) {
@@ -878,7 +885,7 @@ app.post('/api/v1/streams/:name/destinations/:id/stop', requireStreamControl, st
 // ---------------------------------------------------------------------------
 // Recordings to S3 (P5.3). Scope stream:<name>:control (admin passes).
 // ---------------------------------------------------------------------------
-app.use(createRecordingRouter({ service: recordings, adminToken: RELAY_API_TOKEN, db }));
+app.use(createRecordingRouter({ service: recordings, adminToken: RELAY_API_TOKEN, db, verifier: relayTokenVerifier }));
 
 // Batch transcription capability (stt): providers behind a stable /api/v1/stt contract.
 const sttProviders = providersFromEnv();
@@ -1107,7 +1114,7 @@ app.get('/api/openapi.json', (_req, res) => {
 // Registered before the catch-all stream redirect below.
 registerAssetRoutes(app, {
   store: assetStore,
-  requireUpload: requireScope((req) => `stream:${req.params.name}:data`, { adminToken: RELAY_API_TOKEN, db }),
+  requireUpload: requireScope((req) => `stream:${req.params.name}:data`, { adminToken: RELAY_API_TOKEN, db, verifier: relayTokenVerifier }),
 });
 
 // GET /listen — the listener page: delayed audio plus captions in one view
@@ -1254,7 +1261,7 @@ app.put(['/api/v1/streams/:name/delay', '/api/v1/delay'], requireToken, streamFr
 // GET /api/archive
 // ---------------------------------------------------------------------------
 // Scoped tokens (admin only). The env RELAY_API_TOKEN and stored admin tokens pass.
-const requireAdmin = requireScope(() => 'admin', { adminToken: RELAY_API_TOKEN, db });
+const requireAdmin = requireScope(() => 'admin', { adminToken: RELAY_API_TOKEN, db, verifier: relayTokenVerifier });
 
 app.post('/api/v1/tokens', requireAdmin, (req, res) => {
   const check = validateTokenRequest(req.body);
@@ -1301,14 +1308,14 @@ function hookSecretStatus(req) {
 
 const lookupStoredToken = (token) => findTokenByValue(db, token);
 
-app.post('/internal/mediamtx/auth', (req, res) => {
+app.post('/internal/mediamtx/auth', async (req, res) => {
   const status = hookSecretStatus(req);
   if (status) {
     res.status(status).json({ error: status === 503 ? 'HOOK_SECRET is not set' : 'Unauthorized' });
     return;
   }
   const body = req.body || {};
-  const result = decide(
+  const result = await decideAsync(
     {
       action: body.action,
       path: body.path,
@@ -1318,14 +1325,20 @@ app.post('/internal/mediamtx/auth', (req, res) => {
       ip: body.ip,
       protocol: body.protocol,
     },
-    { lookupToken: lookupStoredToken, internalSecret: HOOK_SECRET, internalCidrs: RELAY_INTERNAL_CIDRS, nowMs: Date.now() },
+    {
+      lookupToken: lookupStoredToken,
+      verifyToken: relayTokenVerifier,
+      internalSecret: HOOK_SECRET,
+      internalCidrs: RELAY_INTERNAL_CIDRS,
+      nowMs: Date.now(),
+    },
   );
   res.status(result.allow ? 200 : 401).json(result);
 });
 
 // nginx-rtmp posts a form body (name, args, addr, ...). With PUBLISH_AUTH off,
 // every publish is allowed and the secret is not checked.
-app.post('/internal/publish-auth', express.urlencoded({ extended: false, limit: '16kb' }), (req, res) => {
+app.post('/internal/publish-auth', express.urlencoded({ extended: false, limit: '16kb' }), async (req, res) => {
   if (!PUBLISH_AUTH_ON) {
     res.status(200).end();
     return;
@@ -1337,9 +1350,15 @@ app.post('/internal/publish-auth', express.urlencoded({ extended: false, limit: 
   }
   const body = req.body || {};
   const name = typeof body.name === 'string' ? body.name : '';
-  const result = decide(
+  const result = await decideAsync(
     { action: 'publish', path: `live/${name}`, query: typeof body.args === 'string' ? body.args : '', ip: body.addr, protocol: 'rtmp' },
-    { lookupToken: lookupStoredToken, internalSecret: HOOK_SECRET, internalCidrs: RELAY_INTERNAL_CIDRS, nowMs: Date.now() },
+    {
+      lookupToken: lookupStoredToken,
+      verifyToken: relayTokenVerifier,
+      internalSecret: HOOK_SECRET,
+      internalCidrs: RELAY_INTERNAL_CIDRS,
+      nowMs: Date.now(),
+    },
   );
   res.status(result.allow ? 200 : 403).end();
 });

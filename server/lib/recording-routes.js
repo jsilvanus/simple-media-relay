@@ -12,9 +12,9 @@ import { isValidStreamName } from './streams.js';
  * @param {{ service: object, adminToken?: string, db: object }} options
  * @returns {express.Router}
  */
-export function createRecordingRouter({ service, adminToken = '', db }) {
+export function createRecordingRouter({ service, adminToken = '', db, verifier = null }) {
   const router = express.Router();
-  const requireControl = requireScope((req) => `stream:${req.params.name}:control`, { adminToken, db });
+  const requireControl = requireScope((req) => `stream:${req.params.name}:control`, { adminToken, db, verifier });
 
   function checkStream(req, res, next) {
     if (!isValidStreamName(req.params.name)) {

@@ -162,3 +162,35 @@ test('requireBearer (legacy) still answers 503 with no token configured', async 
     server.close();
   }
 });
+
+test('requireScope: accepts Tunnus JWT via verifier when adminToken and store are empty', async () => {
+  const { db, close: closeStore } = openStore(':memory:');
+  const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzdmMifQ.sig';
+  const a = express();
+  const verifier = async (token) => {
+    if (token !== jwt) return { ok: false, reason: 'bad_signature' };
+    return { ok: true, sub: 'svc-pi', clientId: 'keskuskirkko-pi', scopes: ['stream:keskus:control'] };
+  };
+  a.get(
+    '/s/:name/control',
+    requireScope((req) => `stream:${req.params.name}:control`, { adminToken: '', db, verifier }),
+    (req, res) => res.json({ ok: true, auth: req.auth }),
+  );
+  const server = await new Promise((resolve) => {
+    const s = a.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const okRes = await get(base, '/s/keskus/control', jwt);
+    assert.equal(okRes.status, 200);
+    const body = await okRes.json();
+    assert.equal(body.auth.kind, 'tunnus');
+    assert.equal(body.auth.clientId, 'keskuskirkko-pi');
+
+    assert.equal((await get(base, '/s/other/control', jwt)).status, 403);
+    assert.equal((await get(base, '/s/keskus/control', 'eyJ.bad.jwt')).status, 401);
+  } finally {
+    server.close();
+    closeStore();
+  }
+});

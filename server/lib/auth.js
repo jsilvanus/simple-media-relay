@@ -69,10 +69,10 @@ export function requireBearer(token) {
  *   adminToken: configured RELAY_API_TOKEN ('' = not configured)
  *   db: open store database (store.js); without it only adminToken counts
  */
-export function requireScope(neededFn, { adminToken = '', db = null, nowMs = () => Date.now() } = {}) {
-  return function (req, res, next) {
+export function requireScope(neededFn, { adminToken = '', db = null, verifier = null, nowMs = () => Date.now() } = {}) {
+  return async function (req, res, next) {
     const storedCount = db ? db.prepare('SELECT COUNT(*) AS n FROM tokens').get().n : 0;
-    if (!adminToken && storedCount === 0) {
+    if (!adminToken && storedCount === 0 && !verifier) {
       res.status(503).json({ error: 'Control API is not configured: set RELAY_API_TOKEN or create a token' });
       return;
     }
@@ -90,20 +90,46 @@ export function requireScope(neededFn, { adminToken = '', db = null, nowMs = () 
       return;
     }
 
-    const row = db ? findTokenByValue(db, given) : null;
-    if (!isUsable(row, nowMs())) {
-      res.set('WWW-Authenticate', 'Bearer');
-      res.status(401).json({ error: 'Unauthorized' });
-      return;
-    }
-
     const needed = neededFn(req);
-    if (!scopeAllows(row.scopes, needed)) {
-      res.status(403).json({ error: `Forbidden: token lacks scope ${needed}` });
+
+    const row = db ? findTokenByValue(db, given) : null;
+    if (row) {
+      if (!isUsable(row, nowMs())) {
+        res.set('WWW-Authenticate', 'Bearer');
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+      if (!scopeAllows(row.scopes, needed)) {
+        res.status(403).json({ error: `Forbidden: token lacks scope ${needed}` });
+        return;
+      }
+      req.auth = { kind: 'token', id: row.id, scopes: row.scopes };
+      next();
       return;
     }
 
-    req.auth = { kind: 'token', id: row.id, scopes: row.scopes };
-    next();
+    if (verifier && given.split('.').length === 3) {
+      try {
+        const verified = await verifier(given);
+        if (!verified?.ok) {
+          res.set('WWW-Authenticate', 'Bearer');
+          res.status(401).json({ error: 'Unauthorized' });
+          return;
+        }
+        if (!scopeAllows(verified.scopes, needed)) {
+          res.status(403).json({ error: `Forbidden: token lacks scope ${needed}` });
+          return;
+        }
+        req.auth = { kind: 'tunnus', sub: verified.sub, clientId: verified.clientId, scopes: verified.scopes };
+        next();
+        return;
+      } catch {
+        res.status(503).json({ error: 'Unable to verify Tunnus token' });
+        return;
+      }
+    }
+
+    res.set('WWW-Authenticate', 'Bearer');
+    res.status(401).json({ error: 'Unauthorized' });
   };
 }

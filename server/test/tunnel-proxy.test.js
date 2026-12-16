@@ -1043,4 +1043,89 @@ test('Pi systems are named "Pi - Program|Graphics <Venue> (<Org>)" and PiGraphic
   assert.equal(graphics.category, 'graphics');
   assert.equal(graphics.ingest.url, 'https://relay.example.org/pi/keskuskirkko-graphics/canva/api/v1/graphics/canva/push');
   assert.equal(payload.metadata.venues['keskuskirkko-graphics'].kind, 'graphics');
+  assert.ok(payload.capabilities.includes('export_target'));
+});
+
+test('mapDiscoveryToPiSystems ignores non-Pi services like anno-api and syncFromDiscovery prunes stale entries', async () => {
+  const catalog = {
+    services: [
+      {
+        id: 'anno-vuosi-official',
+        name: 'Kirkkovuosi (virallinen)',
+        type: 'anno-api',
+        venue: 'parish-wide',
+        endpoint_url: 'https://kehitys.riihimaenseurakunta.fi/vuosi'
+      },
+      {
+        id: 'sissi-signage',
+        name: 'Sissi',
+        type: 'signage',
+        venue: 'parish-wide',
+        endpoint_url: 'https://kehitys.riihimaenseurakunta.fi/sissi/sissi'
+      },
+      {
+        id: 'keskuskirkko',
+        name: 'Keskuskirkko',
+        type: 'piprogram',
+        venue: 'keskuskirkko',
+        endpoint_url: 'http://127.0.0.1:3110'
+      }
+    ]
+  };
+
+  const mapped = mapDiscoveryToPiSystems(catalog);
+  assert.deepEqual(Array.from(mapped.keys()), ['keskuskirkko']);
+
+  const discoveryServer = http.createServer((req, res) => {
+    if (req.url === '/api/v1/discovery' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(catalog));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}');
+  });
+  await new Promise((r) => discoveryServer.listen(0, '127.0.0.1', r));
+  const discoveryPort = discoveryServer.address().port;
+
+  // Simulate a stale 'parish-wide' entry persisted in SQLite before the filter fix
+  const store = openStore(':memory:');
+  store.db
+    .prepare(
+      `INSERT INTO pi_systems (id, name, canva_url, picontrol_url, mcp_url, venue_json, registered_at, updated_at, last_seen_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      'parish-wide',
+      'Kirkkovuosi (virallinen)',
+      'https://kehitys.riihimaenseurakunta.fi/vuosi',
+      '',
+      '',
+      JSON.stringify({ venue: 'parish-wide', name: 'Kirkkovuosi (virallinen)', serviceId: 'anno-vuosi-official' }),
+      1000,
+      1000,
+      1000,
+      'online'
+    );
+
+  const router = createTunnelRouter({
+    db: store.db,
+    discoveryServiceUrl: `http://127.0.0.1:${discoveryPort}/api/v1/discovery`,
+    discoveryPollIntervalSeconds: 0,
+    selfRegister: false
+  });
+  const app = express();
+  app.use(router);
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+
+  try {
+    const syncRes = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/discovery/sync`, { method: 'POST' });
+    assert.equal(syncRes.status, 200);
+    const statusRes = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/tunnels/status`);
+    const status = await statusRes.json();
+    assert.equal(status.systems['parish-wide'], undefined);
+    assert.ok(status.systems.keskuskirkko);
+  } finally {
+    await new Promise((r) => server.close(r));
+    await new Promise((r) => discoveryServer.close(r));
+  }
 });

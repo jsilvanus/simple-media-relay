@@ -37,6 +37,19 @@ export function normalizeLocalPortUrl(value) {
 
 export { tunnusFetchCatalog, createDiscoveryClient, SERVICE_TYPES };
 
+const PI_SERVICE_TYPES = new Set([
+  'pi-system',
+  'pigateway',
+  'piecosystem',
+  'piprogram',
+  'pigraphics',
+  'canva',
+  'picontrol',
+  'control',
+  'mcp',
+  'picontrol-mcp',
+]);
+
 /**
  * Extracts Pi systems, venue profiles, and loop-bound tunnels from a Tunnus Discovery response.
  *
@@ -53,10 +66,10 @@ export function mapDiscoveryToPiSystems(discoveryData) {
   for (const svc of services) {
     if (!svc || typeof svc !== 'object') continue;
 
-    // Do not treat media-relay itself as a downstream Pi system
+    // Only treat Pi ecosystem services as downstream Pi systems (skip media-relay, anno-api, sissi, etc.)
     const svcType = String(svc.type || '').toLowerCase();
     const svcId = String(svc.id || '').toLowerCase();
-    if (svcType === 'media-relay' || svcId === 'media-relay') continue;
+    if (svcType === 'media-relay' || svcId === 'media-relay' || !PI_SERVICE_TYPES.has(svcType)) continue;
 
     // Use venue as the system ID (e.g. 'keskuskirkko', 'kappeli') or fall back to svc.id
     const rawId = String(svc.venue || svc.id || '').trim().toLowerCase();
@@ -262,6 +275,7 @@ export function buildMediaRelayRegistrationPayload(options = {}, systemsMap = ne
       'canva_proxy',
       'picontrol_proxy',
       'mcp_proxy',
+      ...(exportTargets.length > 0 ? ['export_target'] : []),
     ],
     metadata: {
       relayed_systems: Array.from(systemsMap.keys()),

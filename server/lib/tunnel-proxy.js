@@ -640,6 +640,22 @@ export function createTunnelRouter(options = {}) {
         timeoutMs: options.discoveryTimeoutMs || 10000
       });
       const discovered = mapDiscoveryToPiSystems(catalog);
+
+      // Prune any previously discovered non-Pi services (e.g. anno-api persisted as 'parish-wide')
+      // that are present in the catalog as non-Pi services and not in `discovered`.
+      const catalogServices = Array.isArray(catalog?.services) ? catalog.services : [];
+      for (const svc of catalogServices) {
+        if (!svc || typeof svc !== 'object') continue;
+        const rawId = String(svc.venue || svc.id || '').trim().toLowerCase();
+        const candidateId = rawId.replace(/[^a-z0-9_-]/g, '-');
+        if (!candidateId || discovered.has(candidateId)) continue;
+        const existing = systems.get(candidateId);
+        if (existing && (existing.source === 'discovery' || existing.venue?.serviceId === svc.id)) {
+          systems.delete(candidateId);
+          if (db) deleteStoredSystem(db, candidateId);
+        }
+      }
+
       let count = 0;
       for (const [id, sys] of discovered.entries()) {
         const existing = systems.get(id);

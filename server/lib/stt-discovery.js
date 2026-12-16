@@ -11,6 +11,10 @@ export function buildSttRegistrationPayload({ publicUrl, resourceUri, state, ser
     type: 'stt',
     venue,
     endpoint_url: endpoint,
+    openapi_url: `${base}/api/openapi.json`,
+    endpoints: {
+      health: `${base}/api/health`,
+    },
     capabilities: ['batch', 'source_url', 'fi', 'vtt', 'srt', 'json', 'text'],
     metadata: {
       state: state.available ? (state.blocked ? 'busy' : 'available') : 'unavailable',

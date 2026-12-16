@@ -268,6 +268,15 @@ export function buildMediaRelayRegistrationPayload(options = {}, systemsMap = ne
     type: 'media-relay',
     venue: options.venue || process.env.DISCOVERY_VENUE || 'parish-wide',
     endpoint_url: publicBaseUrl,
+    ui_url: publicBaseUrl,
+    mcp_url: `${publicBaseUrl}/mcp`,
+    openapi_url: `${publicBaseUrl}/api/openapi.json`,
+    endpoints: {
+      health: `${publicBaseUrl}/api/health`,
+      stream: `${publicBaseUrl}/hls/stream.m3u8`,
+      listen: `${publicBaseUrl}/listen`,
+      metrics: `${publicBaseUrl}/metrics`,
+    },
     capabilities: [
       'audio_relay',
       'hls_streaming',

@@ -64,7 +64,7 @@ services:
     restart: unless-stopped
     environment:
       PORT: "3000"
-      CORS_ORIGINS: "${CORS_ORIGINS:-https://app-aagrmsxkmvw.canva-apps.com,http://keskuskirkko.riihimaenseurakunta.fi,https://keskuskirkko.riihimaenseurakunta.fi,http://kirkonpi.local,https://kirkonpi.local,https://gateway.keskuskirkko.riihimaenseurakunta.fi:8443}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-}"
       HLS_DIR: /var/www/radio/hls
       ARCHIVE_DIR: /var/www/radio/archive
       HIDDEN_ARCHIVE_DIR: /var/www/radio/hidden_archive

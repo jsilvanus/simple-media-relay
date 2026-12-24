@@ -203,8 +203,16 @@ const s3Config = s3ConfigFromEnv(process.env);
 const s3Client = s3Config ? createS3Client(s3Config) : null;
 /** Archive bucket (ARCHIVE_S3_BUCKET): one copy of every recording, keys = filenames. */
 const ARCHIVE_S3_BUCKET = process.env.ARCHIVE_S3_BUCKET?.trim() || '';
-const archiveS3 = s3Config && ARCHIVE_S3_BUCKET
-  ? createS3Client({ ...s3Config, bucket: ARCHIVE_S3_BUCKET, prefix: '' })
+// Built from the S3 settings directly, so the archive can use S3 without the image assets moving to S3 (S3_BUCKET stays unset).
+const archiveS3 = ARCHIVE_S3_BUCKET && process.env.S3_ENDPOINT?.trim()
+  ? createS3Client({
+      endpoint: process.env.S3_ENDPOINT.trim(),
+      bucket: ARCHIVE_S3_BUCKET,
+      region: process.env.S3_REGION?.trim() || 'us-east-1',
+      accessKeyId: process.env.S3_ACCESS_KEY_ID ?? '',
+      secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
+      prefix: '',
+    })
   : null;
 const assetStore = createAssetStore({ s3: s3Client, dir: ASSET_DIR });
 

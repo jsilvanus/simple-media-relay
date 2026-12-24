@@ -1,16 +1,20 @@
 /**
- * Archive visibility and S3 copy for finished MP3 archives.
+ * Archive visibility and the copy to the archive bucket.
  *
- * Visibility of one recording is one of:
- *   'public'  — listed by /api/archive and kept under archive/public/ in S3
- *   'private' — hidden from every public route, kept under archive/private/ in S3
- *   'off'     — archive turned off for this recording: hidden, no S3 copy kept public
- * Nothing is deleted. Going private or off removes only the public S3 copy.
+ * Every finished recording is copied to the archive bucket (S3 key = filename),
+ * whatever its visibility. Visibility only decides what the API serves:
+ *   'public'  — listed by /api/archive and downloadable at /api/archive/file/<name>
+ *   'private' — hidden from every public route (the copy stays in the bucket)
+ *   'off'     — the stream is not recorded at all (see archiveWriterOn)
+ * Nothing is deleted by this module.
  *
  * Rules (env ARCHIVE_VISIBILITY, e.g. "kirkko=private,talk=public:14,sissi=off"):
  *   stream=<visibility>[:<privateAfterDays>]
  *   privateAfterDays: a public recording goes private this many days after its broadcast start.
- * Overrides (JSON file ARCHIVE_OVERRIDES_FILE): { "<filename>": { "visibility"?, "privateAfterDays"? } }
+ * Overrides (JSON file ARCHIVE_OVERRIDES_FILE): { "<filename>": {
+ *     visibility?, privateAfterDays?, publicFrom?, privateFrom? } }
+ *   publicFrom / privateFrom are ISO times. Before publicFrom the recording is private;
+ *   from privateFrom on it is private.
  * Override fields win over the stream rule. Default: public, never goes private.
  *
  * The broadcast start is read from the filename (YYYY-MM-DD_HH-MM-SS_<stream>.mp3) and taken as UTC.
@@ -21,8 +25,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const VISIBILITIES = ['public', 'private', 'off'];
-export const PUBLIC_PREFIX = 'archive/public/';
-export const PRIVATE_PREFIX = 'archive/private/';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const FILENAME = /^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})_(.+)\.mp3$/;
@@ -59,9 +61,14 @@ export function parseVisibilityRules(text) {
 }
 
 /**
- * Visibility of one recording at time `now` (ms). `overrides` and `rules` are as
- * described at the top of this file.
+ * Whether the stream's writer should run. Only the stream rule counts: a stream
+ * with visibility 'off' is not recorded from its next start on.
  */
+export function archiveWriterOn(stream, rules = {}) {
+  return !(Object.hasOwn(rules, stream) && rules[stream].visibility === 'off');
+}
+
+/** Visibility of one recording at time `now` (ms). */
 export function resolveVisibility(filename, { rules = {}, overrides = {}, now = Date.now() } = {}) {
   const stream = streamOfArchive(filename);
   const rule = stream && Object.hasOwn(rules, stream) ? rules[stream] : null;
@@ -70,33 +77,31 @@ export function resolveVisibility(filename, { rules = {}, overrides = {}, now = 
   const visibility = VISIBILITIES.includes(override.visibility)
     ? override.visibility
     : (rule?.visibility ?? 'public');
+  if (visibility !== 'public') return visibility;
+
+  const publicFrom = override.publicFrom ? Date.parse(override.publicFrom) : NaN;
+  if (Number.isFinite(publicFrom) && now < publicFrom) return 'private';
+
+  const privateFrom = override.privateFrom ? Date.parse(override.privateFrom) : NaN;
+  if (Number.isFinite(privateFrom) && now >= privateFrom) return 'private';
+
   const days = Number.isInteger(override.privateAfterDays)
     ? override.privateAfterDays
     : (rule?.privateAfterDays ?? 0);
-
-  if (visibility === 'public' && days > 0) {
+  if (days > 0) {
     const start = broadcastStartOf(filename);
     if (start && now >= start.getTime() + days * DAY_MS) return 'private';
   }
-  return visibility;
-}
-
-/** S3 key of an archive file for the given visibility. Null when no public copy should exist. */
-export function keyFor(filename, visibility) {
-  if (visibility === 'public') return PUBLIC_PREFIX + filename;
-  if (visibility === 'private') return PRIVATE_PREFIX + filename;
-  return null;
+  return 'public';
 }
 
 /**
- * Creates a sync pass. runOnce() copies settled files to S3 and removes the
- * public copy of files that are no longer public. Local files are never touched.
+ * Creates a sync pass. runOnce() copies every settled file to the archive bucket
+ * (verified by size) and never deletes anything.
  */
 export function createArchiveSync({
   dir,
   s3,
-  rules = {},
-  overrides = {},
   settleMs = 10 * 60 * 1000,
   listFiles = (d) => fs.readdirSync(d),
   statFile = (p) => fs.statSync(p),
@@ -104,18 +109,8 @@ export function createArchiveSync({
   now = () => Date.now(),
   log = () => {},
 }) {
-  async function copyIfMissing(key, full, size) {
-    const existing = await s3.headObject(key);
-    if (existing && existing.size === size) return false;
-    const body = readFile(full);
-    await s3.putObject(key, body, { contentType: 'audio/mpeg' });
-    const head = await s3.headObject(key);
-    if (!head || head.size !== body.length) throw new Error('size mismatch after upload');
-    return true;
-  }
-
   async function runOnce() {
-    const result = { uploaded: [], hidden: [], skipped: 0, failed: 0 };
+    const result = { uploaded: [], skipped: 0, failed: 0 };
     let names = [];
     try {
       names = listFiles(dir).filter((n) => n.endsWith('.mp3'));
@@ -128,24 +123,14 @@ export function createArchiveSync({
       try {
         const stat = statFile(full);
         if (t - stat.mtimeMs < settleMs) { result.skipped += 1; continue; } // still being written
-        const visibility = resolveVisibility(filename, { rules, overrides, now: t });
-        const pubKey = keyFor(filename, 'public');
-        const privKey = keyFor(filename, 'private');
-
-        if (visibility === 'public') {
-          if (await copyIfMissing(pubKey, full, stat.size)) result.uploaded.push(pubKey);
-          else result.skipped += 1;
-          continue;
-        }
-        // private or off: the public copy must go; a private copy is kept when private.
-        if (visibility === 'private') {
-          if (await copyIfMissing(privKey, full, stat.size)) result.uploaded.push(privKey);
-        }
-        if (await s3.headObject(pubKey)) {
-          await s3.deleteObject(pubKey);
-          result.hidden.push(pubKey);
-          log(`[archive-sync] hidden ${visibility} ${filename}`);
-        }
+        const existing = await s3.headObject(filename);
+        if (existing && existing.size === stat.size) { result.skipped += 1; continue; }
+        const body = readFile(full);
+        await s3.putObject(filename, body, { contentType: 'audio/mpeg' });
+        const head = await s3.headObject(filename);
+        if (!head || head.size !== body.length) throw new Error('size mismatch after upload');
+        result.uploaded.push(filename);
+        log(`[archive-sync] copied ${filename}`);
       } catch (err) {
         result.failed += 1;
         log(`[archive-sync] failed ${filename}: ${err.message}`);

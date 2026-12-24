@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createArchiveSync, resolveVisibility, parseVisibilityRules, keyFor, PRIVATE_PREFIX, PUBLIC_PREFIX,
+  createArchiveSync, resolveVisibility, parseVisibilityRules, archiveWriterOn,
 } from '../lib/archive-sync.js';
 
 const DAY = 24 * 3600 * 1000;
@@ -26,20 +26,26 @@ test('stream rule: private after N days from broadcast start', () => {
   assert.equal(resolveVisibility(NAME, { rules, now: START + 14 * DAY }), 'private');
 });
 
-test('per-recording override wins over stream rule', () => {
-  const rules = parseVisibilityRules('talk=public:14');
-  const overrides = { [NAME]: { privateAfterDays: 2 } };
-  assert.equal(resolveVisibility(NAME, { rules, overrides, now: START + 2 * DAY }), 'private');
-  const off = { [NAME]: { visibility: 'off' } };
-  assert.equal(resolveVisibility(NAME, { rules, overrides: off, now: START }), 'off');
-  const pub = { [NAME]: { visibility: 'public' } };
-  assert.equal(resolveVisibility(NAME, { rules: parseVisibilityRules('talk=private'), overrides: pub, now: START }), 'public');
+test('publicFrom hides until the time, privateFrom hides from the time', () => {
+  const pf = { [NAME]: { publicFrom: new Date(START + DAY).toISOString() } };
+  assert.equal(resolveVisibility(NAME, { overrides: pf, now: START }), 'private');
+  assert.equal(resolveVisibility(NAME, { overrides: pf, now: START + DAY }), 'public');
+  const prv = { [NAME]: { privateFrom: new Date(START + DAY).toISOString() } };
+  assert.equal(resolveVisibility(NAME, { overrides: prv, now: START + DAY - 1 }), 'public');
+  assert.equal(resolveVisibility(NAME, { overrides: prv, now: START + DAY }), 'private');
 });
 
-test('keys by visibility', () => {
-  assert.equal(keyFor('a.mp3', 'public'), PUBLIC_PREFIX + 'a.mp3');
-  assert.equal(keyFor('a.mp3', 'private'), PRIVATE_PREFIX + 'a.mp3');
-  assert.equal(keyFor('a.mp3', 'off'), null);
+test('per-recording override wins over stream rule', () => {
+  const rules = parseVisibilityRules('talk=public:14');
+  assert.equal(resolveVisibility(NAME, { rules, overrides: { [NAME]: { privateAfterDays: 2 } }, now: START + 2 * DAY }), 'private');
+  assert.equal(resolveVisibility(NAME, { rules: parseVisibilityRules('talk=private'), overrides: { [NAME]: { visibility: 'public' } }, now: START }), 'public');
+});
+
+test('stream off turns the writer off; other streams keep recording', () => {
+  const rules = parseVisibilityRules('sissi=off,talk=public');
+  assert.equal(archiveWriterOn('sissi', rules), false);
+  assert.equal(archiveWriterOn('talk', rules), true);
+  assert.equal(archiveWriterOn('unknown', rules), true);
 });
 
 function fakeS3() {
@@ -52,53 +58,31 @@ function fakeS3() {
   };
 }
 
-test('copies public, moves to private after the deadline, keeps private copy, never deletes local', async () => {
+test('copies every settled file to the archive bucket, never deletes', async () => {
   const s3 = fakeS3();
-  const files = { [NAME]: { size: 100, mtimeMs: 0 } };
-  let t = START + 1 * DAY;
+  const files = { [NAME]: { size: 100, mtimeMs: 0 }, 'live.mp3': { size: 5, mtimeMs: START + 2e9 } };
   const sync = createArchiveSync({
-    dir: '/x', s3, rules: parseVisibilityRules('talk=public:14'), now: () => t,
-    listFiles: () => Object.keys(files), statFile: (p) => files[p.split('/').pop()],
-    readFile: () => Buffer.alloc(100),
-  });
-  let r = await sync.runOnce();
-  assert.deepEqual(r.uploaded, [PUBLIC_PREFIX + NAME]);
-  assert.ok(s3.objects.has(PUBLIC_PREFIX + NAME));
-
-  t = START + 14 * DAY;
-  r = await sync.runOnce();
-  assert.deepEqual(r.uploaded, [PRIVATE_PREFIX + NAME]);
-  assert.deepEqual(r.hidden, [PUBLIC_PREFIX + NAME]);
-  assert.equal(s3.objects.has(PUBLIC_PREFIX + NAME), false);
-  assert.equal(s3.objects.has(PRIVATE_PREFIX + NAME), true);
-});
-
-test('off removes the public copy and uploads nothing', async () => {
-  const s3 = fakeS3();
-  s3.objects.set(PUBLIC_PREFIX + NAME, { size: 100 });
-  const files = { [NAME]: { size: 100, mtimeMs: 0 } };
-  const sync = createArchiveSync({
-    dir: '/x', s3, overrides: { [NAME]: { visibility: 'off' } }, now: () => START + DAY,
-    listFiles: () => Object.keys(files), statFile: (p) => files[p.split('/').pop()],
-    readFile: () => Buffer.alloc(100),
+    dir: '/x', s3, now: () => START + 2e9 + 1000, listFiles: () => Object.keys(files),
+    statFile: (p) => files[p.split('/').pop()], readFile: () => Buffer.alloc(100),
   });
   const r = await sync.runOnce();
-  assert.deepEqual(r.uploaded, []);
-  assert.equal(s3.objects.has(PUBLIC_PREFIX + NAME), false);
+  assert.deepEqual(r.uploaded, [NAME]);
+  assert.equal(r.skipped, 1);
+  assert.equal(s3.objects.has(NAME), true);
+  // second pass: already there with the same size, nothing re-sent
+  assert.equal((await sync.runOnce()).uploaded.length, 0);
 });
 
-test('unsettled files are skipped and a failed upload is retried', async () => {
+test('a failed copy is counted and retried on the next pass', async () => {
   const s3 = fakeS3();
   let fail = true;
   s3.putObject = async (k, b) => { if (fail) throw new Error('S3 PutObject failed: HTTP 500'); s3.objects.set(k, { size: b.length }); };
-  const files = { [NAME]: { size: 10, mtimeMs: 0 }, 'x_live.mp3': { size: 5, mtimeMs: START + 2e9 } };
+  const files = { [NAME]: { size: 10, mtimeMs: 0 } };
   const sync = createArchiveSync({
-    dir: '/x', s3, now: () => START + 2e9 + 1000, listFiles: () => Object.keys(files),
+    dir: '/x', s3, now: () => START, listFiles: () => Object.keys(files),
     statFile: (p) => files[p.split('/').pop()], readFile: () => Buffer.alloc(10),
   });
-  const first = await sync.runOnce();
-  assert.equal(first.failed, 1);
-  assert.equal(first.skipped, 1);
+  assert.equal((await sync.runOnce()).failed, 1);
   fail = false;
   assert.equal((await sync.runOnce()).uploaded.length, 1);
 });

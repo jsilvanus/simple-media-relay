@@ -11,8 +11,8 @@ const redactUrl = (value) => {
 };
 
 export class StreamSupervisor {
-  constructor({ hlsDir, archiveDir, logDir, sourceTemplate, staleMs = 30000, stopGraceMs = 5000, retryMs = 3000, spawnProcess = spawn, onSession = () => {} }) {
-    this.hlsDir = hlsDir; this.archiveDir = archiveDir; this.logDir = logDir;
+  constructor({ hlsDir, archiveDir, logDir, sourceTemplate, staleMs = 30000, stopGraceMs = 5000, retryMs = 3000, spawnProcess = spawn, onSession = () => {}, archiveOn = () => true }) {
+    this.hlsDir = hlsDir; this.archiveDir = archiveDir; this.logDir = logDir; this.archiveOn = archiveOn;
     this.sourceTemplate = sourceTemplate; this.staleMs = staleMs; this.stopGraceMs = stopGraceMs;
     this.retryMs = retryMs; this.spawnProcess = spawnProcess; this.onSession = onSession;
     this.entries = new Map(); this.closing = false;
@@ -45,7 +45,9 @@ export class StreamSupervisor {
     const archive = path.join(this.archiveDir, `${stamp}_${e.name}.mp3`);
     const log = fs.createWriteStream(path.join(this.logDir,`ffmpeg_${stamp}_${e.name}.log`), { flags:'a' });
     // Input URL comes only from deployment configuration, never from request bodies.
-    const child = this.spawnProcess('ffmpeg', ['-nostdin','-hide_banner','-loglevel','warning','-i',source,'-vn','-c:a','aac','-b:a',process.env.AUDIO_BITRATE || '128k','-f','hls','-hls_time',process.env.HLS_TIME || '4','-hls_list_size',String(Math.max(10,Math.ceil(Number(process.env.DELAY_MAX_SECONDS || 60)/4)+6)),'-hls_flags','delete_segments+append_list+program_date_time','-hls_segment_filename',path.join(this.hlsDir,e.name,'seg%05d.ts'),path.join(this.hlsDir,e.name,'stream.m3u8'),'-vn','-c:a','libmp3lame','-b:a',process.env.AUDIO_BITRATE || '128k','-id3v2_version','3','-metadata',`title=${e.name}`,'-metadata',`date=${stamp}`,archive], { stdio:['ignore','ignore','pipe'] });
+    // The MP3 archive is a second output; a stream turned off gets no archive output at all.
+    const archiveArgs = this.archiveOn(e.name) ? ['-vn','-c:a','libmp3lame','-b:a',process.env.AUDIO_BITRATE || '128k','-id3v2_version','3','-metadata',`title=${e.name}`,'-metadata',`date=${stamp}`,archive] : [];
+    const child = this.spawnProcess('ffmpeg', ['-nostdin','-hide_banner','-loglevel','warning','-i',source,'-vn','-c:a','aac','-b:a',process.env.AUDIO_BITRATE || '128k','-f','hls','-hls_time',process.env.HLS_TIME || '4','-hls_list_size',String(Math.max(10,Math.ceil(Number(process.env.DELAY_MAX_SECONDS || 60)/4)+6)),'-hls_flags','delete_segments+append_list+program_date_time','-hls_segment_filename',path.join(this.hlsDir,e.name,'seg%05d.ts'),path.join(this.hlsDir,e.name,'stream.m3u8'),...archiveArgs], { stdio:['ignore','ignore','pipe'] });
     e.child = child; e.log = log; e.startedAt = new Date().toISOString(); e.lastTransitionAt = e.startedAt; e.state = 'starting';
     child.stderr?.pipe(log);
     child.once('spawn', () => { if(e.generation === generation && e.desiredState === 'running') { e.state='running'; e.lastTransitionAt=new Date().toISOString(); this.onSession(e.name,'start',e.startedAt); } });

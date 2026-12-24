@@ -105,7 +105,7 @@ import { createToken, findTokenByValue, listTokens, revokeToken, validateTokenRe
 import { decideAsync } from './lib/mediamtx-auth.js';
 import { createS3Client, s3ConfigFromEnv } from './lib/s3.js';
 import fsSync from 'node:fs';
-import { createArchiveSync, parseVisibilityRules, resolveVisibility } from './lib/archive-sync.js';
+import { createArchiveSync, parseVisibilityRules, resolveVisibility, archiveWriterOn } from './lib/archive-sync.js';
 import { createAssetStore } from './lib/assets.js';
 import { registerAssetRoutes } from './lib/asset-routes.js';
 import { buildDelayedPlaylist, parseMediaPlaylist } from './lib/hls-delay.js';
@@ -201,6 +201,11 @@ const ASSET_DIR = process.env.ASSET_DIR || '/var/lib/relay/assets';
 const s3Config = s3ConfigFromEnv(process.env);
 /** One S3 client for assets and recordings; null when S3 is not configured. */
 const s3Client = s3Config ? createS3Client(s3Config) : null;
+/** Archive bucket (ARCHIVE_S3_BUCKET): one copy of every recording, keys = filenames. */
+const ARCHIVE_S3_BUCKET = process.env.ARCHIVE_S3_BUCKET?.trim() || '';
+const archiveS3 = s3Config && ARCHIVE_S3_BUCKET
+  ? createS3Client({ ...s3Config, bucket: ARCHIVE_S3_BUCKET, prefix: '' })
+  : null;
 const assetStore = createAssetStore({ s3: s3Client, dir: ASSET_DIR });
 
 /** Upstream reverse-SSH tunnel target for Canva application (e.g. http://host.docker.internal:3010) */
@@ -261,6 +266,7 @@ const RADIO_SOURCE_URL_TEMPLATE = process.env.RADIO_SOURCE_URL_TEMPLATE || '';
 const RADIO_ON_READY = (process.env.RADIO_ON_READY ?? 'on').trim().toLowerCase() !== 'off';
 const supervisor = new StreamSupervisor({
   hlsDir: HLS_DIR, archiveDir: ARCHIVE_DIR,
+  archiveOn: (name) => archiveWriterOn(name, ARCHIVE_VISIBILITY_RULES),
   logDir: process.env.LOG_DIR || '/var/log/tuberadio',
   sourceTemplate: RADIO_SOURCE_URL_TEMPLATE, staleMs: STALE_MS,
   onSession: (name, event, timestamp) => { if (event === 'start') recordSessionStart(name, timestamp); else recordSessionEnd(name, timestamp); }
@@ -1439,7 +1445,7 @@ app.get('/api/archive', (_req, res) => {
 
         return {
           filename,
-          url: `${ARCHIVE_URL_PREFIX}/${filename}`,
+          url: `/api/archive/file/${encodeURIComponent(filename)}`,
           startedAt,
           streamName,
           sizeBytes,
@@ -1450,6 +1456,40 @@ app.get('/api/archive', (_req, res) => {
   }
 
   res.json({ recordings });
+});
+
+// GET /api/archive/file/:filename — one recording. Public recordings only:
+// private and off recordings answer 404. Served from the local file when it
+// still exists, else from the archive bucket.
+app.get('/api/archive/file/:filename', async (req, res) => {
+  const filename = req.params.filename;
+  if (!filename.endsWith('.mp3') || path.basename(filename) !== filename) {
+    res.status(400).json({ error: 'bad filename' });
+    return;
+  }
+  if (resolveVisibility(filename, { rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES }) !== 'public') {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  const local = path.resolve(ARCHIVE_DIR, filename);
+  if (fs.existsSync(local)) {
+    res.type('audio/mpeg').sendFile(local);
+    return;
+  }
+  if (!archiveS3) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  try {
+    const body = await archiveS3.getObject(filename);
+    if (!body) {
+      res.status(404).json({ error: 'not found' });
+      return;
+    }
+    res.type('audio/mpeg').send(body);
+  } catch {
+    res.status(502).json({ error: 'archive storage unavailable' });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1617,9 +1657,9 @@ const server = app.listen(PORT, () => {
     setInterval(runArchiveMaintenance, 60 * 60 * 1000); // run every hour
   }
 
-  if (ARCHIVE_SYNC && s3Client) {
+  if (ARCHIVE_SYNC && archiveS3) {
     const archiveSync = createArchiveSync({
-      dir: ARCHIVE_DIR, s3: s3Client, rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES,
+      dir: ARCHIVE_DIR, s3: archiveS3,
       log: (m) => console.log(m),
     });
     const runSync = () => archiveSync.runOnce().catch((err) => console.error(`[archive-sync] ${err.message}`));

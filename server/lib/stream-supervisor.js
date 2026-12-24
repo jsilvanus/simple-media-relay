@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isValidStreamName } from './streams.js';
 import { redact } from './redact.js';
 import { archiveFilename } from './archive-name.js';
+import { ensureWritableDir } from './dir-check.js';
 
 // Unparsable input is never echoed: it may still hold a secret.
 const redactUrl = (value) => {
@@ -39,7 +40,19 @@ export class StreamSupervisor {
   }
   async #launch(e, generation) {
     e.state = 'starting'; e.lastTransitionAt = new Date().toISOString();
-    fs.mkdirSync(path.join(this.hlsDir,e.name), { recursive:true }); fs.mkdirSync(this.archiveDir,{recursive:true}); fs.mkdirSync(this.logDir,{recursive:true});
+    // HLS and the archive are separate outputs. Each folder is checked on its own: a folder that
+    // cannot be written only drops its own output, so the other one still runs.
+    const hlsCheck = ensureWritableDir(path.join(this.hlsDir, e.name));
+    const archiveWanted = this.archiveOn(e.name);
+    const archiveCheck = archiveWanted ? ensureWritableDir(this.archiveDir) : { ok: true };
+    const logCheck = ensureWritableDir(this.logDir);
+    if (!hlsCheck.ok && !archiveCheck.ok) {
+      e.state = 'failed'; e.lastError = `no writable output folder: HLS ${hlsCheck.error}; archive ${archiveCheck.error}`; e.lastTransitionAt = new Date().toISOString();
+      throw Object.assign(new Error(e.lastError), { statusCode: 500 });
+    }
+    if (!logCheck.ok) { e.lastError = `log folder not writable: ${logCheck.error}`; }
+    const hlsOk = hlsCheck.ok;
+    const archiveOk = archiveCheck.ok;
     const source = this.sourceTemplate.replaceAll('{name}', e.name);
     try { fs.unlinkSync(path.join(this.hlsDir, e.name, 'stream.m3u8')); } catch {}
     const stamp = new Date().toISOString().replace(/[:.]/g,'-');
@@ -48,7 +61,11 @@ export class StreamSupervisor {
     // Input URL comes only from deployment configuration, never from request bodies.
     // The MP3 archive is a second output; a stream turned off gets no archive output at all.
     const archiveArgs = this.archiveOn(e.name) ? ['-vn','-c:a','libmp3lame','-b:a',process.env.AUDIO_BITRATE || '128k','-id3v2_version','3','-metadata',`title=${e.name}`,'-metadata',`date=${stamp}`,archive] : [];
-    const child = this.spawnProcess('ffmpeg', ['-nostdin','-hide_banner','-loglevel','warning','-i',source,'-vn','-c:a','aac','-b:a',process.env.AUDIO_BITRATE || '128k','-f','hls','-hls_time',process.env.HLS_TIME || '4','-hls_list_size',String(Math.max(10,Math.ceil(Number(process.env.DELAY_MAX_SECONDS || 60)/4)+6)),'-hls_flags','delete_segments+append_list+program_date_time','-hls_segment_filename',path.join(this.hlsDir,e.name,'seg%05d.ts'),path.join(this.hlsDir,e.name,'stream.m3u8'),...archiveArgs], { stdio:['ignore','ignore','pipe'] });
+    const hlsArgs = hlsOk ? ['-vn','-c:a','aac','-b:a',process.env.AUDIO_BITRATE || '128k','-f','hls','-hls_time',process.env.HLS_TIME || '4','-hls_list_size',String(Math.max(10,Math.ceil(Number(process.env.DELAY_MAX_SECONDS || 60)/4)+6)),'-hls_flags','delete_segments+append_list+program_date_time','-hls_segment_filename',path.join(this.hlsDir,e.name,'seg%05d.ts'),path.join(this.hlsDir,e.name,'stream.m3u8')] : [];
+    const outputArgs = [...hlsArgs, ...(archiveOk ? archiveArgs : [])];
+    if (!hlsOk) log.write(`[supervisor] HLS not started: ${hlsCheck.error}\n`);
+    if (archiveWanted && !archiveOk) log.write(`[supervisor] archive not written: ${archiveCheck.error}\n`);
+    const child = this.spawnProcess('ffmpeg', ['-nostdin','-hide_banner','-loglevel','warning','-i',source,...outputArgs], { stdio:['ignore','ignore','pipe'] });
     e.child = child; e.log = log; e.startedAt = new Date().toISOString(); e.lastTransitionAt = e.startedAt; e.state = 'starting';
     child.stderr?.pipe(log);
     child.once('spawn', () => { if(e.generation === generation && e.desiredState === 'running') { e.state='running'; e.lastTransitionAt=new Date().toISOString(); this.onSession(e.name,'start',e.startedAt); } });

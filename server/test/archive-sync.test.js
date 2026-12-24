@@ -86,3 +86,46 @@ test('a failed copy is counted and retried on the next pass', async () => {
   fail = false;
   assert.equal((await sync.runOnce()).uploaded.length, 1);
 });
+
+import { validateOverridePatch, applyOverridePatch } from '../lib/archive-sync.js';
+import { createS3Client } from '../lib/s3.js';
+
+test('override patches are validated', () => {
+  assert.equal(validateOverridePatch({ visibility: 'private' }).ok, true);
+  assert.equal(validateOverridePatch({ visibility: 'secret' }).ok, false);
+  assert.equal(validateOverridePatch({ privateAfterDays: -1 }).ok, false);
+  assert.equal(validateOverridePatch({ publicFrom: 'not a date' }).ok, false);
+  assert.equal(validateOverridePatch({ publicFrom: '2026-12-24T10:00:00Z' }).ok, true);
+  assert.equal(validateOverridePatch({ nope: 1 }).ok, false);
+  assert.equal(validateOverridePatch([]).ok, false);
+});
+
+test('applyOverridePatch sets, clears and removes empty overrides', () => {
+  const o = {};
+  applyOverridePatch(o, NAME, { visibility: 'private', privateAfterDays: 3 });
+  assert.deepEqual(o[NAME], { visibility: 'private', privateAfterDays: 3 });
+  applyOverridePatch(o, NAME, { visibility: null });
+  assert.deepEqual(o[NAME], { privateAfterDays: 3 });
+  assert.equal(applyOverridePatch(o, NAME, { privateAfterDays: null }), null);
+  assert.equal(NAME in o, false);
+});
+
+test('s3 listObjects reads keys and sizes across pages', async () => {
+  const pages = [
+    '<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t2</NextContinuationToken><Contents><Key>relay/a.mp3</Key><Size>10</Size></Contents></ListBucketResult>',
+    '<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>relay/b.mp3</Key><Size>20</Size></Contents></ListBucketResult>',
+  ];
+  const seen = [];
+  const client = createS3Client({
+    endpoint: 'https://s3.example', bucket: 'bk', prefix: 'relay/', accessKeyId: 'k', secretAccessKey: 's',
+    now: () => new Date('2026-12-24T10:00:00Z'),
+    fetchImpl: async (url) => {
+      seen.push(url);
+      return { ok: true, status: 200, text: async () => pages[seen.length - 1] };
+    },
+  });
+  const out = await client.listObjects('');
+  assert.deepEqual(out, [{ key: 'a.mp3', size: 10 }, { key: 'b.mp3', size: 20 }]);
+  assert.match(seen[1], /continuation-token=t2/);
+  assert.match(seen[0], /prefix=relay%2F/);
+});

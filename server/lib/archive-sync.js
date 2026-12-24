@@ -95,6 +95,42 @@ export function resolveVisibility(filename, { rules = {}, overrides = {}, now = 
   return 'public';
 }
 
+const OVERRIDE_FIELDS = ['visibility', 'privateAfterDays', 'publicFrom', 'privateFrom'];
+
+/**
+ * Checks an admin patch for one recording. Returns { ok: true, value } with the
+ * fields to store (null means remove that field) or { ok: false, error }.
+ */
+export function validateOverridePatch(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'body must be an object' };
+  const value = {};
+  for (const [field, v] of Object.entries(body)) {
+    if (!OVERRIDE_FIELDS.includes(field)) return { ok: false, error: `unknown field ${field}` };
+    if (v === null) { value[field] = null; continue; }
+    if (field === 'visibility') {
+      if (!VISIBILITIES.includes(v)) return { ok: false, error: 'visibility must be public, private or off' };
+    } else if (field === 'privateAfterDays') {
+      if (!Number.isInteger(v) || v < 0) return { ok: false, error: 'privateAfterDays must be a whole number of days, 0 or more' };
+    } else if (typeof v !== 'string' || !Number.isFinite(Date.parse(v))) {
+      return { ok: false, error: `${field} must be an ISO time` };
+    }
+    value[field] = v;
+  }
+  return { ok: true, value };
+}
+
+/** Applies a validated patch to one recording's override (in place). Empty override is removed. */
+export function applyOverridePatch(overrides, filename, value) {
+  const next = { ...(overrides[filename] ?? {}) };
+  for (const [field, v] of Object.entries(value)) {
+    if (v === null) delete next[field];
+    else next[field] = v;
+  }
+  if (Object.keys(next).length === 0) delete overrides[filename];
+  else overrides[filename] = next;
+  return overrides[filename] ?? null;
+}
+
 /**
  * Creates a sync pass. runOnce() copies every settled file to the archive bucket
  * (verified by size) and never deletes anything.

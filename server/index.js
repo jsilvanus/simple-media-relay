@@ -105,7 +105,7 @@ import { createToken, findTokenByValue, listTokens, revokeToken, validateTokenRe
 import { decideAsync } from './lib/mediamtx-auth.js';
 import { createS3Client, s3ConfigFromEnv } from './lib/s3.js';
 import fsSync from 'node:fs';
-import { createArchiveSync, parseVisibilityRules, resolveVisibility, archiveWriterOn } from './lib/archive-sync.js';
+import { createArchiveSync, parseVisibilityRules, resolveVisibility, archiveWriterOn, validateOverridePatch, applyOverridePatch } from './lib/archive-sync.js';
 import { createAssetStore } from './lib/assets.js';
 import { registerAssetRoutes } from './lib/asset-routes.js';
 import { buildDelayedPlaylist, parseMediaPlaylist } from './lib/hls-delay.js';
@@ -164,10 +164,10 @@ const HIDDEN_ARCHIVE_DELETE_DAYS = Number(process.env.HIDDEN_ARCHIVE_DELETE_DAYS
 /** Per-stream archive visibility, e.g. ARCHIVE_VISIBILITY="kirkko=private,sissi=off". Default: public. */
 const ARCHIVE_VISIBILITY_RULES = parseVisibilityRules(process.env.ARCHIVE_VISIBILITY);
 /** Per-recording overrides: JSON file { "<filename>": { visibility?, privateAfterDays? } }. Missing file = none. */
+const ARCHIVE_OVERRIDES_FILE = process.env.ARCHIVE_OVERRIDES_FILE || '';
 const ARCHIVE_OVERRIDES = (() => {
-  const file = process.env.ARCHIVE_OVERRIDES_FILE;
-  if (!file) return {};
-  try { return JSON.parse(fsSync.readFileSync(file, 'utf8')); } catch { return {}; }
+  if (!ARCHIVE_OVERRIDES_FILE) return {};
+  try { return JSON.parse(fsSync.readFileSync(ARCHIVE_OVERRIDES_FILE, 'utf8')); } catch { return {}; }
 })();
 /** Copy finished archives to S3 (ARCHIVE_SYNC=1 and S3 configured). Originals stay on disk. */
 const ARCHIVE_SYNC = process.env.ARCHIVE_SYNC === '1';
@@ -1413,49 +1413,97 @@ app.post('/internal/mediamtx/notready', async (req, res) => {
   res.json(await readyHooks.notready(req.query.path));
 });
 
-app.get('/api/archive', (_req, res) => {
-  let recordings = [];
-
+/** All archive names known here: local files and bucket objects, with sizes. */
+async function archiveNames() {
+  const sizes = new Map();
   try {
-    recordings = fs
-      .readdirSync(ARCHIVE_DIR)
-      .filter((f) => f.endsWith('.mp3'))
-      // Only public archives are listed; private and off files are never returned here.
-      .filter((f) => resolveVisibility(f, { rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES }) === 'public')
-      .sort()
-      .reverse()
-      .map((filename) => {
-        const filePath = path.join(ARCHIVE_DIR, filename);
-        let sizeBytes = 0;
-        try {
-          sizeBytes = fs.statSync(filePath).size;
-        } catch {
-          // ignore
-        }
-
-        // Filename pattern: YYYY-MM-DD_HH-MM-SS_<streamname>.mp3
-        // Parse the leading timestamp for a human-readable date
-        const match = filename.match(/^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})_(.+)\.mp3$/);
-        let startedAt = null;
-        let streamName = null;
-        if (match) {
-          startedAt = `${match[1]}T${match[2].replace(/-/g, ':')}`;
-          streamName = match[3];
-        }
-
-        return {
-          filename,
-          url: `/api/archive/file/${encodeURIComponent(filename)}`,
-          startedAt,
-          streamName,
-          sizeBytes,
-        };
-      });
+    for (const filename of fs.readdirSync(ARCHIVE_DIR)) {
+      if (!filename.endsWith('.mp3')) continue;
+      try { sizes.set(filename, fs.statSync(path.join(ARCHIVE_DIR, filename)).size); } catch { /* ignore */ }
+    }
   } catch {
     // archive dir doesn't exist yet
   }
+  if (archiveS3) {
+    try {
+      for (const o of await archiveS3.listObjects('')) {
+        if (o.key.endsWith('.mp3') && !sizes.has(o.key)) sizes.set(o.key, o.size);
+      }
+    } catch (err) {
+      console.error(`[archive] bucket listing failed: ${err.message}`);
+    }
+  }
+  return sizes;
+}
 
+/** One list entry. Filename pattern: YYYY-MM-DD_HH-MM-SS_<streamname>.mp3 */
+function archiveEntry(filename, sizeBytes) {
+  const match = filename.match(/^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})_(.+)\.mp3$/);
+  return {
+    filename,
+    url: `/api/archive/file/${encodeURIComponent(filename)}`,
+    startedAt: match ? `${match[1]}T${match[2].replace(/-/g, ':')}` : null,
+    streamName: match ? match[3] : null,
+    sizeBytes,
+  };
+}
+
+app.get('/api/archive', async (_req, res) => {
+  const sizes = await archiveNames();
+  const recordings = [...sizes.keys()]
+    .filter((f) => resolveVisibility(f, { rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES }) === 'public')
+    .sort()
+    .reverse()
+    .map((f) => archiveEntry(f, sizes.get(f)));
   res.json({ recordings });
+});
+
+// Admin view (scope admin): every recording with its visibility and override.
+app.get('/api/v1/archive/recordings', requireAdmin, async (_req, res) => {
+  const sizes = await archiveNames();
+  const recordings = [...sizes.keys()].sort().reverse().map((f) => ({
+    ...archiveEntry(f, sizes.get(f)),
+    visibility: resolveVisibility(f, { rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES }),
+    override: ARCHIVE_OVERRIDES[f] ?? null,
+  }));
+  res.json({ recordings });
+});
+
+// Set or clear the visibility override of one recording (scope admin).
+// Body: any of { visibility, privateAfterDays, publicFrom, privateFrom }; null removes a field.
+// Stored in ARCHIVE_OVERRIDES_FILE, so ARCHIVE_OVERRIDES_FILE must be set.
+app.put('/api/v1/archive/recordings/:filename', requireAdmin, (req, res) => {
+  const filename = req.params.filename;
+  if (!/^[^/\\]+\.mp3$/.test(filename) || path.basename(filename) !== filename) {
+    res.status(400).json({ error: 'bad filename' });
+    return;
+  }
+  if (!ARCHIVE_OVERRIDES_FILE) {
+    res.status(503).json({ error: 'ARCHIVE_OVERRIDES_FILE is not set' });
+    return;
+  }
+  const checked = validateOverridePatch(req.body);
+  if (!checked.ok) {
+    res.status(400).json({ error: checked.error });
+    return;
+  }
+  const previous = structuredClone(ARCHIVE_OVERRIDES);
+  const override = applyOverridePatch(ARCHIVE_OVERRIDES, filename, checked.value);
+  try {
+    const tmp = `${ARCHIVE_OVERRIDES_FILE}.tmp`;
+    fsSync.writeFileSync(tmp, `${JSON.stringify(ARCHIVE_OVERRIDES, null, 2)}\n`);
+    fsSync.renameSync(tmp, ARCHIVE_OVERRIDES_FILE);
+  } catch (err) {
+    for (const k of Object.keys(ARCHIVE_OVERRIDES)) delete ARCHIVE_OVERRIDES[k];
+    Object.assign(ARCHIVE_OVERRIDES, previous);
+    res.status(500).json({ error: `could not save overrides: ${err.code || 'write failed'}` });
+    return;
+  }
+  res.json({
+    filename,
+    override,
+    visibility: resolveVisibility(filename, { rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES }),
+  });
 });
 
 // GET /api/archive/file/:filename — one recording. Public recordings only:

@@ -145,7 +145,8 @@ export function createArchiveSync({
   now = () => Date.now(),
   log = () => {},
 }) {
-  async function runOnce() {
+  async function runOnce({ settleMs: settleOverride } = {}) {
+    const settle = settleOverride ?? settleMs;
     const result = { uploaded: [], skipped: 0, failed: 0 };
     let names = [];
     try {
@@ -158,7 +159,7 @@ export function createArchiveSync({
       const full = path.join(dir, filename);
       try {
         const stat = statFile(full);
-        if (t - stat.mtimeMs < settleMs) { result.skipped += 1; continue; } // still being written
+        if (t - stat.mtimeMs < settle) { result.skipped += 1; continue; } // still being written
         const existing = await s3.headObject(filename);
         if (existing && existing.size === stat.size) { result.skipped += 1; continue; }
         const body = readFile(full);

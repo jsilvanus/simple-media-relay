@@ -121,6 +121,13 @@ if command -v curl >/dev/null 2>&1; then
     >> "$LOG_FILE" 2>&1 || true
 fi
 
+# Archive output is skipped for streams listed in ARCHIVE_OFF_STREAMS (comma-separated).
+ARCHIVE_OUT=()
+case ",${ARCHIVE_OFF_STREAMS:-}," in
+  *",${STREAM_NAME},"*) echo "  Archive    : off for ${STREAM_NAME}" >> "$LOG_FILE" ;;
+  *) ARCHIVE_OUT=(-vn -c:a libmp3lame -b:a "$AUDIO_BITRATE" -id3v2_version 3 -metadata title="$STREAM_NAME" -metadata date="$ARCHIVE_TIMESTAMP" "$ARCHIVE_FILE") ;;
+esac
+
 exec ffmpeg \
     -loglevel warning \
     -i "$AUDIO_INPUT_URL" \
@@ -135,11 +142,5 @@ exec ffmpeg \
     -hls_segment_filename "$HLS_SEGMENTS" \
     "$HLS_MANIFEST" \
     \
-    -vn \
-    -c:a libmp3lame \
-    -b:a "$AUDIO_BITRATE" \
-    -id3v2_version 3 \
-    -metadata title="$STREAM_NAME" \
-    -metadata date="$ARCHIVE_TIMESTAMP" \
-    "$ARCHIVE_FILE" \
+    ${ARCHIVE_OUT[@]+"${ARCHIVE_OUT[@]}"} \
     >> "$LOG_FILE" 2>&1

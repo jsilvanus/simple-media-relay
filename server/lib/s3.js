@@ -294,6 +294,38 @@ export function createS3Client({
       if (res.ok || res.status === 404) return;
       throw await failure(res, 'DeleteObject', true);
     },
+
+    /**
+     * Keys under a prefix (relative to the client prefix), with sizes. Follows
+     * ListObjectsV2 pagination. Returns [{ key, size }] with keys relative to the client prefix.
+     */
+    async listObjects(keyPrefix = '') {
+      const out = [];
+      let token = '';
+      do {
+        const params = new URLSearchParams({ 'list-type': '2' });
+        const full = prefix + keyPrefix;
+        if (full) params.set('prefix', full);
+        if (token) params.set('continuation-token', token);
+        const url = `${base}/${rfc3986(bucket)}?${params.toString()}`;
+        const headers = signV4({
+          method: 'GET', url, headers: {}, payloadHash: EMPTY_SHA256,
+          accessKeyId, secretAccessKey, region, now: now(),
+        });
+        const res = await fetchImpl(url, { method: 'GET', headers });
+        if (!res.ok) throw await failure(res, 'ListObjectsV2', true);
+        const xml = await res.text();
+        for (const m of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+          const fullKey = /<Key>([^<]*)<\/Key>/.exec(m[1])?.[1];
+          const size = Number(/<Size>(\d+)<\/Size>/.exec(m[1])?.[1] ?? 0);
+          if (fullKey) out.push({ key: fullKey.slice(prefix.length), size });
+        }
+        token = /<IsTruncated>true<\/IsTruncated>/.test(xml)
+          ? (/<NextContinuationToken>([^<]*)<\/NextContinuationToken>/.exec(xml)?.[1] ?? '')
+          : '';
+      } while (token);
+      return out;
+    },
   };
 }
 

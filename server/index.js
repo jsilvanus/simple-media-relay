@@ -107,6 +107,7 @@ import { createS3Client, s3ConfigFromEnv } from './lib/s3.js';
 import fsSync from 'node:fs';
 import { createArchiveSync, parseVisibilityRules, resolveVisibility, archiveWriterOn, validateOverridePatch, applyOverridePatch } from './lib/archive-sync.js';
 import { parseArchiveName } from './lib/archive-name.js';
+import { ensureWritableDir } from './lib/dir-check.js';
 import { createAssetStore } from './lib/assets.js';
 import { registerAssetRoutes } from './lib/asset-routes.js';
 import { buildDelayedPlaylist, parseMediaPlaylist } from './lib/hls-delay.js';
@@ -149,6 +150,10 @@ import { createCanvaPagesRouter } from './lib/canva-pages.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const app = express();
+// Behind nginx (one proxy hop by default), so the rate limiters see the listener's address from
+// X-Forwarded-For. TRUST_PROXY: a hop count, or an express trust value such as 'loopback'.
+const TRUST_PROXY_RAW = (process.env.TRUST_PROXY || '1').trim();
+app.set('trust proxy', /^\d+$/.test(TRUST_PROXY_RAW) ? Number(TRUST_PROXY_RAW) : TRUST_PROXY_RAW);
 const PORT = Number(process.env.PORT ?? 3000);
 const HLS_DIR = process.env.HLS_DIR || '/var/www/radio/hls';
 const ARCHIVE_DIR = process.env.ARCHIVE_DIR || '/var/www/radio/archive';
@@ -804,7 +809,20 @@ function streamStatus(name) {
 // GET /api/health (container healthcheck) and GET /metrics (Prometheus, Bearer
 // METRICS_BEARER_TOKEN)
 // ---------------------------------------------------------------------------
-app.get('/api/health', (_req, res) => res.json({ ok: true }));
+// Folders the stream supervisor writes to. Checked once at startup (created when missing): an
+// unwritable folder is logged and the health check answers 503, so an orchestrator sees it.
+const STORAGE_PROBLEMS = [
+  ensureWritableDir(HLS_DIR),
+  ensureWritableDir(ARCHIVE_DIR),
+].filter((c) => !c.ok);
+for (const p of STORAGE_PROBLEMS) console.error(`[startup] folder not writable: ${p.dir}: ${p.error}`);
+app.get('/api/health', (_req, res) => {
+  if (STORAGE_PROBLEMS.length) {
+    res.status(503).json({ ok: false, problems: STORAGE_PROBLEMS.map(({ dir, error }) => ({ dir, error })) });
+    return;
+  }
+  res.json({ ok: true });
+});
 
 app.get('/metrics', requireMetricsToken, (_req, res) => {
   let names = [];

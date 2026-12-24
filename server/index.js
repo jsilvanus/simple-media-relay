@@ -106,6 +106,7 @@ import { decideAsync } from './lib/mediamtx-auth.js';
 import { createS3Client, s3ConfigFromEnv } from './lib/s3.js';
 import fsSync from 'node:fs';
 import { createArchiveSync, parseVisibilityRules, resolveVisibility, archiveWriterOn, validateOverridePatch, applyOverridePatch } from './lib/archive-sync.js';
+import { parseArchiveName } from './lib/archive-name.js';
 import { createAssetStore } from './lib/assets.js';
 import { registerAssetRoutes } from './lib/asset-routes.js';
 import { buildDelayedPlaylist, parseMediaPlaylist } from './lib/hls-delay.js';
@@ -1444,14 +1445,14 @@ async function archiveNames() {
   return sizes;
 }
 
-/** One list entry. Filename pattern: YYYY-MM-DD_HH-MM-SS_<streamname>.mp3 */
+/** One list entry. Filenames are read by lib/archive-name.js (canonical or ISO form). */
 function archiveEntry(filename, sizeBytes) {
-  const match = filename.match(/^(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})_(.+)\.mp3$/);
+  const parsed = parseArchiveName(filename);
   return {
     filename,
     url: `/api/archive/file/${encodeURIComponent(filename)}`,
-    startedAt: match ? `${match[1]}T${match[2].replace(/-/g, ':')}` : null,
-    streamName: match ? match[3] : null,
+    startedAt: parsed ? parsed.startedAt.toISOString().slice(0, 19) : null,
+    streamName: parsed ? parsed.stream : null,
     sizeBytes,
   };
 }
@@ -1528,7 +1529,8 @@ app.delete('/api/v1/archive/recordings/:filename', requireAdmin, async (req, res
     res.status(400).json({ error: 'bad filename' });
     return;
   }
-  if (!/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_archive-check-[^/]+\.mp3$/.test(filename)) {
+  const parsed = parseArchiveName(filename);
+  if (!parsed || !parsed.stream.startsWith('archive-check-')) {
     res.status(403).json({ error: 'only archive-check test recordings can be deleted here' });
     return;
   }

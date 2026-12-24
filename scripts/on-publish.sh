@@ -9,7 +9,7 @@
 #   1. Creates the HLS output dir and the archive dir if they don't exist.
 #   2. Runs FFmpeg with two outputs:
 #        a) HLS audio-only stream  →  $HLS_DIR/<stream>/stream.m3u8  (live, rolling)
-#        b) Full MP3 archive file  →  $ARCHIVE_DIR/<timestamp>_<name>.mp3
+#        b) Full MP3 archive file  →  $ARCHIVE_DIR/<YYYY-MM-DD_HH-MM-SS, UTC>_<name>.mp3 (see server/lib/archive-name.js)
 #
 # Environment variables (with defaults):
 #   HLS_DIR      Directory where HLS segments are written  (/var/www/radio/hls)
@@ -56,7 +56,7 @@ fi
 AUDIO_INPUT_URL="${AUDIO_INPUT_URL:-rtmp://127.0.0.1/live/${STREAM_NAME}}"
 
 # Timestamp used for the archive filename — formatted for lexicographic sorting
-ARCHIVE_TIMESTAMP="$(date +"%Y-%m-%d_%H-%M-%S")"
+ARCHIVE_TIMESTAMP="$(date -u +"%Y-%m-%d_%H-%M-%S")"
 ARCHIVE_FILE="${ARCHIVE_DIR}/${ARCHIVE_TIMESTAMP}_${STREAM_NAME}.mp3"
 
 # HLS output: one directory per stream, so several streams can run at once

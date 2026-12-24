@@ -17,7 +17,8 @@ test('parses rules with optional days and drops bad entries', () => {
 
 test('default is public and never goes private', () => {
   assert.equal(resolveVisibility(NAME, { now: START + 999 * DAY }), 'public');
-  assert.equal(resolveVisibility('weird.mp3', { now: START }), 'public');
+  // Unreadable names fail closed: private, unless an admin override says public.
+  assert.equal(resolveVisibility('weird.mp3', { now: START }), 'private');
 });
 
 test('stream rule: private after N days from broadcast start', () => {

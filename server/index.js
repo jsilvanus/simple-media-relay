@@ -1477,6 +1477,82 @@ app.get('/api/v1/archive/recordings', requireAdmin, async (_req, res) => {
   res.json({ recordings });
 });
 
+// Run one archive copy pass now (scope admin). Body: { settleSeconds?: 0..3600 } (default: the normal settle time).
+app.post('/api/v1/archive/sync', requireAdmin, async (req, res) => {
+  if (!archiveS3) {
+    res.status(503).json({ error: 'archive bucket is not configured' });
+    return;
+  }
+  const settle = req.body?.settleSeconds;
+  if (settle !== undefined && (!Number.isInteger(settle) || settle < 0 || settle > 3600)) {
+    res.status(400).json({ error: 'settleSeconds must be a whole number from 0 to 3600' });
+    return;
+  }
+  const pass = createArchiveSync({ dir: ARCHIVE_DIR, s3: archiveS3, log: (m) => console.log(m) });
+  const result = await pass.runOnce(settle === undefined ? {} : { settleMs: settle * 1000 });
+  res.json({ uploaded: result.uploaded, skipped: result.skipped, failed: result.failed });
+});
+
+// One recording: local and bucket sizes and its visibility (scope admin).
+app.get('/api/v1/archive/recordings/:filename', requireAdmin, async (req, res) => {
+  const filename = req.params.filename;
+  if (!/^[^/\\]+\.mp3$/.test(filename) || path.basename(filename) !== filename) {
+    res.status(400).json({ error: 'bad filename' });
+    return;
+  }
+  let localSizeBytes = null;
+  try { localSizeBytes = fs.statSync(path.join(ARCHIVE_DIR, filename)).size; } catch { /* not local */ }
+  let bucketSizeBytes = null;
+  if (archiveS3) {
+    try {
+      const head = await archiveS3.headObject(filename);
+      bucketSizeBytes = head ? head.size : null;
+    } catch (err) {
+      res.status(502).json({ error: `bucket check failed: ${err.message}` });
+      return;
+    }
+  }
+  res.json({
+    filename,
+    localSizeBytes,
+    bucketSizeBytes,
+    visibility: resolveVisibility(filename, { rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES }),
+  });
+});
+
+// Delete one test recording: local file, bucket object and override. Only names
+// starting with "archive-check-" (scope admin), so real recordings can't be removed this way.
+app.delete('/api/v1/archive/recordings/:filename', requireAdmin, async (req, res) => {
+  const filename = req.params.filename;
+  if (!/^[^/\\]+\.mp3$/.test(filename) || path.basename(filename) !== filename) {
+    res.status(400).json({ error: 'bad filename' });
+    return;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_archive-check-[^/]+\.mp3$/.test(filename)) {
+    res.status(403).json({ error: 'only archive-check test recordings can be deleted here' });
+    return;
+  }
+  try { fs.rmSync(path.join(ARCHIVE_DIR, filename), { force: true }); } catch (err) {
+    res.status(500).json({ error: `local delete failed: ${err.code || 'error'}` });
+    return;
+  }
+  if (archiveS3) {
+    try { await archiveS3.deleteObject(filename); } catch (err) {
+      res.status(502).json({ error: `bucket delete failed: ${err.message}` });
+      return;
+    }
+  }
+  if (Object.hasOwn(ARCHIVE_OVERRIDES, filename)) {
+    delete ARCHIVE_OVERRIDES[filename];
+    if (ARCHIVE_OVERRIDES_FILE) {
+      const tmp = `${ARCHIVE_OVERRIDES_FILE}.tmp`;
+      fsSync.writeFileSync(tmp, `${JSON.stringify(ARCHIVE_OVERRIDES, null, 2)}\n`);
+      fsSync.renameSync(tmp, ARCHIVE_OVERRIDES_FILE);
+    }
+  }
+  res.json({ filename, deleted: true });
+});
+
 // Set or clear the visibility override of one recording (scope admin).
 // Body: any of { visibility, privateAfterDays, publicFrom, privateFrom }; null removes a field.
 // Stored in ARCHIVE_OVERRIDES_FILE, so ARCHIVE_OVERRIDES_FILE must be set.

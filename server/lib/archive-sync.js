@@ -23,23 +23,19 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseArchiveName } from './archive-name.js';
 
 export const VISIBILITIES = ['public', 'private', 'off'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const FILENAME = /^(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})_(.+)\.mp3$/;
-
-/** Stream name from an archive filename, or null when the name does not match the pattern. */
+/** Stream name from an archive filename (either form), or null when the name does not parse. */
 export function streamOfArchive(filename) {
-  const match = FILENAME.exec(filename);
-  return match ? match[7] : null;
+  return parseArchiveName(filename)?.stream ?? null;
 }
 
 /** Broadcast start (Date, UTC) from an archive filename, or null. */
 export function broadcastStartOf(filename) {
-  const m = FILENAME.exec(filename);
-  if (!m) return null;
-  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]));
+  return parseArchiveName(filename)?.startedAt ?? null;
 }
 
 /**
@@ -73,6 +69,10 @@ export function resolveVisibility(filename, { rules = {}, overrides = {}, now = 
   const stream = streamOfArchive(filename);
   const rule = stream && Object.hasOwn(rules, stream) ? rules[stream] : null;
   const override = Object.hasOwn(overrides, filename) ? overrides[filename] : {};
+
+  // Fail closed: a name we cannot read has no stream rule, so it is private unless an
+  // admin override says public explicitly.
+  if (stream === null && override.visibility !== 'public') return 'private';
 
   const visibility = VISIBILITIES.includes(override.visibility)
     ? override.visibility

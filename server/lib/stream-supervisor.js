@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isValidStreamName } from './streams.js';
 import { redact } from './redact.js';
+import { archiveFilename } from './archive-name.js';
 
 // Unparsable input is never echoed: it may still hold a secret.
 const redactUrl = (value) => {
@@ -42,7 +43,7 @@ export class StreamSupervisor {
     const source = this.sourceTemplate.replaceAll('{name}', e.name);
     try { fs.unlinkSync(path.join(this.hlsDir, e.name, 'stream.m3u8')); } catch {}
     const stamp = new Date().toISOString().replace(/[:.]/g,'-');
-    const archive = path.join(this.archiveDir, `${stamp}_${e.name}.mp3`);
+    const archive = path.join(this.archiveDir, archiveFilename(e.name));
     const log = fs.createWriteStream(path.join(this.logDir,`ffmpeg_${stamp}_${e.name}.log`), { flags:'a' });
     // Input URL comes only from deployment configuration, never from request bodies.
     // The MP3 archive is a second output; a stream turned off gets no archive output at all.

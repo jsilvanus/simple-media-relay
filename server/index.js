@@ -104,6 +104,8 @@ import { openStore } from './lib/store.js';
 import { createToken, findTokenByValue, listTokens, revokeToken, validateTokenRequest } from './lib/tokens.js';
 import { decideAsync } from './lib/mediamtx-auth.js';
 import { createS3Client, s3ConfigFromEnv } from './lib/s3.js';
+import fsSync from 'node:fs';
+import { createArchiveSync, parseVisibilityRules, resolveVisibility } from './lib/archive-sync.js';
 import { createAssetStore } from './lib/assets.js';
 import { registerAssetRoutes } from './lib/asset-routes.js';
 import { buildDelayedPlaylist, parseMediaPlaylist } from './lib/hls-delay.js';
@@ -159,6 +161,16 @@ const ARCHIVE_URL_PREFIX = (process.env.ARCHIVE_URL_PREFIX || '/archive').replac
 const ARCHIVE_AGE_DAYS = Number(process.env.ARCHIVE_AGE_DAYS) || 0;
 /** Delete MP3s from HIDDEN_ARCHIVE_DIR after this many days; 0 = disabled */
 const HIDDEN_ARCHIVE_DELETE_DAYS = Number(process.env.HIDDEN_ARCHIVE_DELETE_DAYS) || 0;
+/** Per-stream archive visibility, e.g. ARCHIVE_VISIBILITY="kirkko=private,sissi=off". Default: public. */
+const ARCHIVE_VISIBILITY_RULES = parseVisibilityRules(process.env.ARCHIVE_VISIBILITY);
+/** Per-recording overrides: JSON file { "<filename>": { visibility?, privateAfterDays? } }. Missing file = none. */
+const ARCHIVE_OVERRIDES = (() => {
+  const file = process.env.ARCHIVE_OVERRIDES_FILE;
+  if (!file) return {};
+  try { return JSON.parse(fsSync.readFileSync(file, 'utf8')); } catch { return {}; }
+})();
+/** Copy finished archives to S3 (ARCHIVE_SYNC=1 and S3 configured). Originals stay on disk. */
+const ARCHIVE_SYNC = process.env.ARCHIVE_SYNC === '1';
 
 /** Absolute path to the JSON file that stores anonymous aggregate stats */
 const STATS_FILE = process.env.STATS_FILE || '/var/www/radio/stats/stats.json';
@@ -1402,6 +1414,8 @@ app.get('/api/archive', (_req, res) => {
     recordings = fs
       .readdirSync(ARCHIVE_DIR)
       .filter((f) => f.endsWith('.mp3'))
+      // Only public archives are listed; private and off files are never returned here.
+      .filter((f) => resolveVisibility(f, { rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES }) === 'public')
       .sort()
       .reverse()
       .map((filename) => {
@@ -1601,6 +1615,16 @@ const server = app.listen(PORT, () => {
   if (ARCHIVE_AGE_DAYS > 0 || HIDDEN_ARCHIVE_DELETE_DAYS > 0) {
     runArchiveMaintenance();
     setInterval(runArchiveMaintenance, 60 * 60 * 1000); // run every hour
+  }
+
+  if (ARCHIVE_SYNC && s3Client) {
+    const archiveSync = createArchiveSync({
+      dir: ARCHIVE_DIR, s3: s3Client, rules: ARCHIVE_VISIBILITY_RULES, overrides: ARCHIVE_OVERRIDES,
+      log: (m) => console.log(m),
+    });
+    const runSync = () => archiveSync.runOnce().catch((err) => console.error(`[archive-sync] ${err.message}`));
+    runSync();
+    setInterval(runSync, 60 * 60 * 1000);
   }
 
   _initEmailScheduler();

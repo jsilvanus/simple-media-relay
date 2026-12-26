@@ -300,10 +300,17 @@ export function buildMediaRelayRegistrationPayload(options = {}, systemsMap = ne
       stream_url: `${publicBaseUrl}/hls/stream.m3u8`,
       updated_at: new Date().toISOString(),
     },
-    auth: {
-      type: 'bearer',
-      header_name: 'Authorization',
-    },
+    auth: (options.tunnusIssuer || process.env.TUNNUS_ISSUER)
+      ? {
+          type: 'oidc',
+          issuer: options.tunnusIssuer || process.env.TUNNUS_ISSUER,
+          audience: options.tunnusAudience || process.env.TUNNUS_AUDIENCE || process.env.RELAY_RESOURCE_URI || 'media-relay',
+          scopes: ['mcp'],
+        }
+      : {
+          type: 'bearer',
+          header_name: 'Authorization',
+        },
     disabled: false,
   };
 }

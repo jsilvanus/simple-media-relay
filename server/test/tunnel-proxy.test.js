@@ -217,7 +217,7 @@ test('tunnel router proxies requests and bodies to upstream', async () => {
     assert.equal(receivedMethod, 'GET');
     assert.equal(receivedPath, '/api/v1/status?verbose=1');
 
-    // Test PiControl MCP proxying
+    // Test PiControl MCP proxying (preserves incoming Host for picontrol-mcp allowedHosts check)
     const mcpRes = await fetch(`http://127.0.0.1:${port}/mcp/tools`, {
       headers: { Authorization: 'Bearer mcp-token' }
     });
@@ -225,6 +225,11 @@ test('tunnel router proxies requests and bodies to upstream', async () => {
     assert.equal(receivedMethod, 'GET');
     assert.equal(receivedPath, '/mcp/tools');
     assert.equal(receivedAuth, 'Bearer mcp-token');
+
+    // Test OAuth protected resource metadata proxying for picontrol-mcp
+    const wellKnownRes = await fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource/mcp`);
+    assert.equal(wellKnownRes.status, 200);
+    assert.equal(receivedPath, '/.well-known/oauth-protected-resource/mcp');
 
     // Test subpath proxying (e.g. /relay/canva/push or /media/control/api/v1/status)
     const subpathRes = await fetch(`http://127.0.0.1:${port}/relay/canva/push`, {

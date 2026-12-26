@@ -135,7 +135,7 @@ export function setCanvaCorsHeaders(res, origin) {
  * @param {import('express').Request} req
  * @param {import('express').Response} res
  * @param {string} targetBaseUrl
- * @param {{ rewrite?: 'canva' | 'picontrol' | 'mcp', timeoutMs?: number, isCanva?: boolean }} options
+ * @param {{ rewrite?: 'canva' | 'picontrol' | 'mcp', timeoutMs?: number, isCanva?: boolean, preserveHost?: boolean }} options
  */
 export function proxyToTunnel(req, res, targetBaseUrl, options = {}) {
   const normalizedTarget = normalizeTunnelUrl(targetBaseUrl);
@@ -164,11 +164,15 @@ export function proxyToTunnel(req, res, targetBaseUrl, options = {}) {
 
   // Build forwarded headers
   const headers = { ...req.headers };
+  const originalHost = req.headers.host;
   delete headers.host;
   delete headers.connection;
   delete headers['keep-alive'];
 
-  headers.host = targetParsed.host;
+  headers.host = options.preserveHost && originalHost ? originalHost : targetParsed.host;
+  if (originalHost && !headers['x-forwarded-host']) {
+    headers['x-forwarded-host'] = originalHost;
+  }
   const clientIp = req.socket?.remoteAddress || req.ip || '';
   if (clientIp) {
     headers['x-forwarded-for'] = req.headers['x-forwarded-for']
@@ -1038,7 +1042,7 @@ export function createTunnelRouter(options = {}) {
   });
 
   // Handler factory for a service
-  const createServiceHandler = (serviceName, rewriteTarget, isCanva = false, timeout = timeoutMs) => {
+  const createServiceHandler = (serviceName, rewriteTarget, isCanva = false, timeout = timeoutMs, preserveHost = false) => {
     return (req, res) => {
       const { systemId, system } = resolveTargetSystem(req, systems, defaultSystemId);
       if (!system) {
@@ -1065,14 +1069,15 @@ export function createTunnelRouter(options = {}) {
       proxyToTunnel(req, res, targetUrl, {
         rewrite: rewriteTarget,
         timeoutMs: timeout,
-        isCanva
+        isCanva,
+        preserveHost
       });
     };
   };
 
   const canvaHandler = createServiceHandler('canva', 'canva', true);
   const picontrolHandler = createServiceHandler('picontrol', 'picontrol', false);
-  const picontrolMcpHandler = createServiceHandler('mcp', 'mcp', false, 0);
+  const picontrolMcpHandler = createServiceHandler('mcp', 'mcp', false, 0, true);
 
   // Standard (default system) routes
   router.all('/api/v1/canva', canvaHandler);
@@ -1093,6 +1098,8 @@ export function createTunnelRouter(options = {}) {
   router.all('/mcp/*', picontrolMcpHandler);
   router.all('/api/v1/mcp', picontrolMcpHandler);
   router.all('/api/v1/mcp/*', picontrolMcpHandler);
+  router.get('/.well-known/oauth-protected-resource', picontrolMcpHandler);
+  router.get('/.well-known/oauth-protected-resource/*', picontrolMcpHandler);
 
   // Multi-Pi system routes (/pi/:systemId/...)
   router.all('/pi/:systemId/canva', canvaHandler);
@@ -1113,6 +1120,8 @@ export function createTunnelRouter(options = {}) {
   router.all('/pi/:systemId/mcp/*', picontrolMcpHandler);
   router.all('/pi/:systemId/api/v1/mcp', picontrolMcpHandler);
   router.all('/pi/:systemId/api/v1/mcp/*', picontrolMcpHandler);
+  router.get('/pi/:systemId/.well-known/oauth-protected-resource', picontrolMcpHandler);
+  router.get('/pi/:systemId/.well-known/oauth-protected-resource/*', picontrolMcpHandler);
 
   return router;
 }

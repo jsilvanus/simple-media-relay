@@ -28,61 +28,83 @@ Web radio relay: audio, captions and translations for browsers, with a listener 
 
 ## Architecture
 
-```
-YouTube stream
+```text
+Publisher (OBS / Pi / Phone)
       │
-      ▼  RTMP push  (port 1935)
+      ▼  RTMP (1935) / RTMPS (1937) / SRT (8890/udp)
 ┌─────────────────────────────────────────────────────────────────┐
-│  Nginx RTMP                                                     │
-│  application: live                                              │
-│  exec_push → on-publish.sh $name                               │
+│  MediaMTX  (mediamtx)                                           │
+│  path: live/<name>                                              │
+│  auth → POST /internal/mediamtx/auth                            │
+│  ready/notready → POST /internal/mediamtx/{ready,notready}      │
 └───────────────────────┬─────────────────────────────────────────┘
-                        │  rtmp://127.0.0.1/live/<stream>
+                        │  rtsp://mediamtx:8554/live/<name>
                         ▼
-                   ┌─────────┐
-                   │  FFmpeg │  (-vn  audio only)
-                   └────┬────┘
-          ┌─────────────┴──────────────┐
-          ▼                            ▼
-  HLS_DIR/stream.m3u8          ARCHIVE_DIR/
-  HLS_DIR/seg00001.ts …        YYYY-MM-DD_HH-MM-SS_<name>.mp3
+┌─────────────────────────────────────────────────────────────────┐
+│  Node.js API  (api, port 3000)                                  │
+│  • FFmpeg radio pull (-vn) → <HLS_DIR>/<name>/stream.m3u8       │
+│                            → <ARCHIVE_DIR>/YYYY-MM-DD_HH-MM-SS_<name>.mp3
+│  • Optional video HLS packager, CEA-608 captioner, RTMP egress, │
+│    S3 recordings/archive sync, batch STT, reverse-SSH tunnels   │
+└───────────────────────┬─────────────────────────────────────────┘
+                        │
+                        ▼
+       Nginx HTTP  (nginx, port 8080)
+       /hls/                → live HLS segments + manifests
+       /api/                → proxied to api:3000 (incl. /api/archive/file/)
+       /listen, /view/,     → listener & viewer pages (api:3000)
+       /watch, /embed/
+       /canva/, /control/,  → reverse-SSH tunnel routes (api:3000)
+       /picontrol/, /mcp,
+       /pi/<systemId>/...
+       /internal/           → blocked (404)
 
-          │                            │
-          └──────────┬─────────────────┘
-                     ▼
-       Nginx HTTP  (port 8080)
-       /hls/     → live HLS segments + manifest
-       /archive/ → archived MP3 files (directory listing)
-       /api/     → proxied to Node.js API (port 3000)
+                        │
+                        ▼
+       Browser / Embedded widget  (frontend/tuberadio.js)
 
-                     │
-                     ▼
-       Browser / Embedded widget  (web-radio-relay.js)
+(Legacy nginx-rtmp ingest via scripts/on-publish.sh remains in the nginx
+ container on the internal network for rollback.)
 ```
 
 ---
 
 ## Repository layout
 
-```
+```text
 .
 ├── .env.example            # All configurable environment variables (copy to .env)
-├── docker-compose.yml      # Docker setup (nginx + API)
+├── .github/workflows/      # CI tests (test.yml) and GHCR image builds (publish-images.yml)
+├── docker-compose.yml      # Local Docker setup (nginx + mediamtx + api)
+├── package.json            # Root pnpm workspace manifest (pnpm@10.28.0)
+├── pnpm-workspace.yaml     # Workspace packages: server, cli, dev
+├── mediamtx/
+│   └── mediamtx.yml        # MediaMTX ingest, RTSP pull & hook configuration
 ├── nginx/
-│   └── nginx.conf          # Nginx RTMP ingest + HTTP serving configuration
+│   ├── Dockerfile          # Image: ghcr.io/jsilvanus/simer-nginx
+│   └── nginx.conf          # Nginx HTTP serving, reverse proxy & legacy RTMP block
 ├── scripts/
-│   └── on-publish.sh       # Invoked by nginx on stream start — runs FFmpeg
+│   ├── on-publish.sh       # Legacy nginx-rtmp exec_push script — runs FFmpeg
+│   └── on-publish-done.sh  # Legacy nginx-rtmp exec_publish_done stats notice
 ├── server/
-│   ├── index.js            # Node.js /api/status and /api/archive endpoints
+│   ├── Dockerfile          # Image: ghcr.io/jsilvanus/simer-api (Node 24 + FFmpeg)
+│   ├── index.js            # Node.js Express server
+│   ├── openapi.json        # OpenAPI 3.1 specification
 │   ├── package.json
-│   └── Dockerfile
+│   ├── lib/                # Store (SQLite/PostgreSQL), MediaMTX, S3, STT, tunnels, etc.
+│   └── public/             # /listen and /view/, /watch, /embed/viewer assets
+├── cli/
+│   ├── package.json        # simple-media-relay-cli (bin: web-radio-relay)
+│   └── src/cli.js          # Zero-dependency CLI generated from openapi.json
 ├── frontend/
-│   └── web-radio-relay.js        # Embeddable vanilla JS player widget
-└── dev/                    # Vite demo / dev site
-    ├── index.html
-    ├── src/main.js
-    ├── vite.config.js
-    └── package.json
+│   └── tuberadio.js        # Embeddable vanilla JS player widget
+├── dev/                    # Vite demo / dev site
+│   ├── index.html
+│   ├── src/main.js
+│   ├── vite.config.js
+│   └── package.json
+├── deploy/                 # Sample production compose template & notes (live deploy in riksunsrk/simer)
+└── docs/                   # Design, migration and rename documentation
 ```
 
 ---
@@ -111,15 +133,17 @@ cp .env.example .env
 Open `.env` in your editor. The most important values for a public deployment:
 
 ```dotenv
-# The public URL of your server (used in widget embed code and API responses)
-ARCHIVE_URL_PREFIX=https://radio.example.com/archive
+# Public HTTP/API prefix (for your own widget snippets)
+# Note: GET /api/archive always returns /api/archive/file/<filename>
+ARCHIVE_URL_PREFIX=/archive
 
 # Change host ports if 1935 or 8080 are already in use on your host
+RTMP_BIND=0.0.0.0
 RTMP_PORT=1935
 HTTP_PORT=8080
 ```
 
-For a **local-only** test run the defaults work without any changes to `.env`.
+For a **local-only** test run the defaults work without any changes to `.env` (note that `RTMP_BIND` defaults to `127.0.0.1`).
 
 ### 3 · Build and start
 
@@ -128,24 +152,18 @@ docker compose up -d
 ```
 
 Docker will:
-1. Build the `api` Node.js image from `server/Dockerfile`.
-2. Pull the `alfg/nginx-rtmp` image (nginx with `nginx-rtmp-module` compiled in).
-3. Start both containers, connecting them on an internal Docker network.
-4. Create three named volumes: `radio-hls`, `radio-archive`, `radio-logs`.
+1. Build the `api` Node.js image from `server/Dockerfile` (Node 24 Alpine + FFmpeg).
+2. Pull `bluenviron/mediamtx:1.15.1-ffmpeg` and `alfg/nginx-rtmp:latest` (CI publishes `ghcr.io/jsilvanus/simer-api` and `ghcr.io/jsilvanus/simer-nginx` via `.github/workflows/publish-images.yml`).
+3. Start all three containers (`nginx`, `mediamtx`, `api`), connecting them on the default Compose network.
+4. Create six named volumes: `radio-hls`, `radio-archive`, `radio-hidden-archive`, `radio-logs`, `radio-stats`, `relay-data`.
 
-Check that both containers are running:
+Check that the containers are running:
 
 ```bash
 docker compose ps
 ```
 
-Expected output:
-
-```
-NAME             IMAGE                   STATUS
-web-radio-relay-api    web-radio-relay-api           Up
-web-radio-relay-nginx  alfg/nginx-rtmp:latest  Up
-```
+Expected services: `nginx`, `mediamtx`, and `api` (`Up`).
 
 ### 4 · Start streaming
 
@@ -155,43 +173,43 @@ Push an RTMP stream from your fan-out project (or any RTMP source):
 rtmp://<your-host>:1935/live/<stream-key>
 ```
 
-Replace `<stream-key>` with any alphanumeric key, e.g. `stream`.
+Replace `<stream-key>` with any safe key (`a-z`, `0-9`, `_`, `-`, up to 32 characters), e.g. `stream`.
 
-The moment nginx receives the stream it calls `on-publish.sh`, which starts
-FFmpeg. Within a few seconds:
+When MediaMTX receives the stream (and `HOOK_SECRET` is configured), it notifies the API's ready hook, which starts the FFmpeg radio pull. Within a few seconds:
 
-- **Live HLS (delayed)**: `http://<your-host>:8080/api/hls/delayed.m3u8`
-- **Archive browser**: `http://<your-host>:8080/archive/`
+- **Live HLS (delayed)**: `http://<your-host>:8080/api/hls/delayed.m3u8` (or `/api/streams/<stream-key>/hls/delayed.m3u8`)
+- **Listener page**: `http://<your-host>:8080/listen`
+- **Archive API**: `http://<your-host>:8080/api/archive` (files are served at `/api/archive/file/<filename>` with visibility checks; there is no direct `/archive/` HTTP directory in nginx)
 - **Status API**: `http://<your-host>:8080/api/status`
+- **Health check**: `http://<your-host>:8080/api/health`
 
 ### 5 · Embed the player
 
-Copy `frontend/web-radio-relay.js` to your web server (or CDN) and add to any HTML page:
+Copy `frontend/tuberadio.js` to your web server (or CDN) and add to any HTML page:
 
 ```html
 <div
-  data-web-radio-relay
+  data-tuberadio
   data-title="My Radio"
   data-stream-url="http://<your-host>:8080/api/hls/delayed.m3u8"
   data-status-url="http://<your-host>:8080/api/status"
   data-archive-url="http://<your-host>:8080/api/archive"
 ></div>
-<script src="https://<your-cdn>/web-radio-relay.js"></script>
+<script src="https://<your-cdn>/tuberadio.js"></script>
 ```
 
 ### Useful Docker commands
 
 ```bash
-# View logs from nginx
+# View logs from nginx, mediamtx, or the API server
 docker compose logs -f nginx
-
-# View logs from the API server
+docker compose logs -f mediamtx
 docker compose logs -f api
 
 # Stop everything
 docker compose down
 
-# Stop and wipe all data (HLS segments, archives)
+# Stop and wipe all data (HLS segments, archives, SQLite DB)
 docker compose down -v
 ```
 
@@ -210,7 +228,7 @@ Install the following on your server / dev machine:
 |---|---|---|
 | **Nginx** (with `nginx-rtmp-module`) | 1.24 | See below |
 | **FFmpeg** (with `libmp3lame`, `aac`) | 4.4 | See below |
-| **Node.js** | 18 | [nodejs.org](https://nodejs.org/) |
+| **Node.js** | 24 | [nodejs.org](https://nodejs.org/) (required for `node:sqlite` and `engines.node`) |
 | **pnpm** | 10 | `corepack enable` (the version is pinned in the root `package.json`) |
 
 #### Install Nginx with RTMP module
@@ -288,8 +306,8 @@ cp .env.example .env
 For bare-metal you'll need to create the data directories and point the env vars at them:
 
 ```bash
-sudo mkdir -p /var/www/radio/hls /var/www/radio/archive /var/log/web-radio-relay
-sudo chown -R $USER /var/www/radio /var/log/web-radio-relay
+sudo mkdir -p /var/www/radio/hls /var/www/radio/archive /var/log/tuberadio
+sudo chown -R $USER /var/www/radio /var/log/tuberadio
 ```
 
 Or choose different directories and set them in `.env`:
@@ -332,10 +350,10 @@ Then tell nginx to use this config:
 # Copy config (or symlink it)
 sudo cp nginx/nginx.conf /etc/nginx/nginx.conf
 
-# Make the scripts directory accessible
-sudo mkdir -p /opt/web-radio-relay/scripts
-sudo cp scripts/on-publish.sh /opt/web-radio-relay/scripts/
-sudo chmod +x /opt/web-radio-relay/scripts/on-publish.sh
+# Make the scripts directory accessible (matches nginx/nginx.conf)
+sudo mkdir -p /opt/tuberadio/scripts
+sudo cp scripts/on-publish.sh scripts/on-publish-done.sh /opt/tuberadio/scripts/
+sudo chmod +x /opt/tuberadio/scripts/*.sh
 
 # Test the config
 sudo nginx -t
@@ -359,7 +377,7 @@ ss -tlnp | grep 3000
 
 # Check API responds
 curl http://localhost:8080/api/status
-# → {"live":false,"streamUrl":"/hls/stream.m3u8","lastUpdated":null}
+# → {"name":"stream","live":false,"streamUrl":"/api/streams/stream/hls/delayed.m3u8","liveStreamUrl":"/hls/stream/stream.m3u8","delaySeconds":0,"lastUpdated":null}
 ```
 
 ### 6 · Push a test stream
@@ -372,7 +390,7 @@ ffmpeg -re -f lavfi -i "sine=frequency=440:duration=300" \
 ```
 
 After a few seconds:
-- `http://localhost:8080/hls/stream.m3u8` should return an M3U8 playlist
+- `http://localhost:8080/hls/stream/stream.m3u8` should return an M3U8 playlist
 - `http://localhost:8080/api/status` should return `"live": true`
 
 ### Optional: Systemd units
@@ -407,7 +425,7 @@ sudo systemctl enable --now web-radio-relay-api
 
 The `dev/` directory contains an interactive demo page where you can:
 
-- Preview the `web-radio-relay.js` widget live
+- Preview the `tuberadio.js` widget live
 - Edit the station title and API URLs — the widget re-initialises instantly
 - Copy the generated embed code snippet to your clipboard
 
@@ -431,7 +449,7 @@ Open `http://localhost:5173` in your browser.
 ```bash
 cd dev
 pnpm run build
-# Output is in dev/dist/ — web-radio-relay.js is copied there automatically
+# Output is in dev/dist/ — tuberadio.js is copied there automatically
 ```
 
 ---
@@ -468,7 +486,7 @@ RTMP ingest runs in [MediaMTX](https://github.com/bluenviron/mediamtx) (`bluenvi
 HLS, WebRTC and metrics are off in MediaMTX. The relay still serves HLS itself. RTMPS and SRT are optional (see [Publishing from a phone](#publishing-from-a-phone)).
 
 - **Secrets:** `HOOK_SECRET` (generate with `openssl rand -hex 32`) is required for the auth and ready hooks; set it in `.env` for both the `api` and `mediamtx` services. The compose file also sets `MTX_AUTHHTTPADDRESS` so the secret reaches MediaMTX from the environment, not from the YAML.
-- **Production switch (plan S1):** in `deploy/docker-compose.yml` the `mediamtx` service is in the compose profile `mediamtx` and stays off until the deploy workflow's `MEDIAMTX` variable is `on` (it then writes `COMPOSE_PROFILES=mediamtx` and `HOOK_SECRET` to `.env`). While nginx-rtmp keeps `RTMP_PORT`, MediaMTX listens on `MEDIAMTX_RTMP_BIND:MEDIAMTX_RTMP_PORT` (default `127.0.0.1:1936`), so both can run side by side for a test publish. To switch: point the publisher at MediaMTX with a `stream:<name>:publish` token, set `RADIO_SOURCE_URL_TEMPLATE=rtsp://mediamtx:8554/live/{name}`, then move the host RTMP port from nginx to MediaMTX. Rollback is the reverse. The local `docker-compose.yml` already runs MediaMTX on the RTMP port.
+- **Production switch (plan S1):** in `deploy/docker-compose.yml` (the sample template in this repository) the `mediamtx` service is in the compose profile `mediamtx` and stays off until `COMPOSE_PROFILES=mediamtx` is set, listening on `MEDIAMTX_RTMP_BIND:MEDIAMTX_RTMP_PORT` (default `127.0.0.1:1936`). The live `riksunsrk/simer` deployment and the local `docker-compose.yml` already run MediaMTX directly on `RTMP_PORT` (`1935`).
 - **Status:** not yet verified against a live publisher or the real MediaMTX container (no Docker daemon in the build environment); only the config's YAML syntax and the compose files were checked.
 
 ## CEA-608 captioned stream
@@ -551,29 +569,48 @@ Copy `.env.example` to `.env` and override only what you need.
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `3000` | Port the Node.js process listens on |
+| `TRUST_PROXY` | `1` | Express `trust proxy` hop count or value (e.g. `loopback`) |
+| `CORS_ORIGINS` | *(unset)* | Comma-separated exact browser origins allowed by CORS |
 | `HLS_DIR` | `/var/www/radio/hls` | Directory containing the HLS manifest and segments |
 | `ARCHIVE_DIR` | `/var/www/radio/archive` | Directory containing archived MP3 files |
+| `HIDDEN_ARCHIVE_DIR` | `/var/www/radio/hidden_archive` | Directory where aged-out MP3 recordings are moved (not publicly served) |
+| `ARCHIVE_AGE_DAYS` | `0` | Move local MP3s older than N days to `HIDDEN_ARCHIVE_DIR` (`0` = disabled) |
+| `HIDDEN_ARCHIVE_DELETE_DAYS` | `0` | Permanently delete MP3s from `HIDDEN_ARCHIVE_DIR` after N days (`0` = disabled) |
+| `ARCHIVE_S3_BUCKET` | *(unset)* | Optional S3 bucket for finished MP3 archive copies (keys = filenames; requires `S3_ENDPOINT`) |
+| `ARCHIVE_SYNC` | `0` | Set to `1` to copy finished MP3 archives hourly to `ARCHIVE_S3_BUCKET` |
+| `ARCHIVE_VISIBILITY` | *(unset)* | Per-stream visibility rules: `stream=<public\|private\|off>[:<privateAfterDays>]` (comma-separated; default `public`) |
+| `ARCHIVE_OVERRIDES_FILE` | *(unset)* | JSON file with per-recording visibility overrides (`visibility`, `privateAfterDays`, `publicFrom`, `privateFrom`) |
 | `STALE_MS` | `30000` | Milliseconds after the last manifest update before the stream is considered off-air |
-| `ARCHIVE_URL_PREFIX` | `/archive` | URL prefix for archive download links in `GET /api/archive` — set to your full public URL when behind a reverse proxy |
+| `ARCHIVE_URL_PREFIX` | `/archive` | Legacy prefix logged at startup; `GET /api/archive` returns `/api/archive/file/<filename>` |
+| `STATS_FILE` | `/var/www/radio/stats/stats.json` | JSON file storing aggregate play and session statistics |
+| `STATS_SESSION_DAYS` | `90` | Days of stream-session history retained in `STATS_FILE` |
 | `RELAY_API_TOKEN` | *(unset)* | Bearer token for the control API (`/api/v1/*`). Unset means those routes answer 503 (fail closed). Generate with `openssl rand -hex 32` |
-| `DATABASE_URL` | *(unset)* | PostgreSQL connection URL (e.g. `postgres://media_relay_user:pass@pg.shared.local:5432/media_relay_prod`). When set or when `DB_HOST` is set, PostgreSQL is used instead of SQLite. Automatically runs migrations on startup |
-| `DB_HOST` | *(unset)* | PostgreSQL server host (e.g. `pg.shared.local`). Unset uses SQLite |
+| `METRICS_BEARER_TOKEN` | *(unset)* | Bearer token for `GET /metrics` (Prometheus scrape). Unset means `/metrics` answers 503 |
+| `DATABASE_URL` | *(unset)* | PostgreSQL connection URL (e.g. `postgres://media_relay_user:pass@pg.shared.local:5432/media_relay_db`). Selects PostgreSQL instead of SQLite and runs migrations on startup |
+| `DB_HOST` | *(unset)* | PostgreSQL server host (e.g. `pg.shared.local`). Used when `DATABASE_URL` is unset and `RELAY_DB_PATH` is unset |
 | `DB_PORT` | `5432` | PostgreSQL server port |
-| `DB_NAME` | `media_relay_prod` | PostgreSQL database name |
+| `DB_NAME` | `media_relay_db` | PostgreSQL database name |
 | `DB_USER` | `media_relay_user` | PostgreSQL username |
 | `DB_PASSWORD` | *(unset)* | PostgreSQL password |
-| `RELAY_DB_PATH` | `/var/lib/relay/relay.db` | SQLite database file (streams, tokens, destinations, recordings, events, pi_systems) used when PostgreSQL is not configured. The parent directory is created when missing. Compose mounts the `relay-data` volume at `/var/lib/relay`. Tests use `:memory:` |
+| `RELAY_DB_PATH` | `/var/lib/relay/relay.db` | SQLite database file (streams, tokens, destinations, recordings, events, pi_systems, stt_jobs) used when PostgreSQL is not configured. Parent directory is created when missing; tests use `:memory:` |
 | `ASSET_DIR` | `/var/lib/relay/assets` | Directory for uploaded image assets when S3 is off. Created on the first upload. Files are named by their hash |
 | `RELAY_SECRET_KEY` | *(unset)* | 64 hex chars, `openssl rand -hex 32`; encrypts destination stream keys at rest; never commit |
 | `MAX_DESTINATIONS_PER_STREAM` | `6` | Most egress destinations one stream may have; a create beyond it answers 409 |
-| `MEDIAMTX_RTSP_BASE` | `rtsp://mediamtx:8554` | RTSP base the egress children pull from (`<base>/live/<stream>[-cc]`) |
+| `MEDIAMTX_RTSP_BASE` | `rtsp://mediamtx:8554` | RTSP base the egress children, recorder, video HLS packager, and captioner pull from (`<base>/live/<stream>[-cc]`) |
+| `MEDIAMTX_RTMP_BASE` | `rtmp://mediamtx:1935` | RTMP base where the CEA-608 captioner publishes `live/<name>-cc` |
+| `CAPTION_HOLD_SECONDS` | `16` | Default CEA-608 captioner hold interval (1–60 s) |
+| `CAPTION_SYNC_OFFSET_MS` | `1500` | Default CEA-608 captioner sync offset (-10000..10000 ms) |
 | `HOOK_SECRET` | *(unset)* | Secret for the internal hooks (see "Internal hooks"). Unset means they answer 503 |
 | `PUBLISH_AUTH` | `off` | `on` makes nginx-rtmp publishes need a token with `stream:<name>:publish`; any other value allows all |
 | `RELAY_INTERNAL_CIDRS` | `172.16.0.0/12,10.0.0.0/8,127.0.0.0/8` | IPv4 networks whose MediaMTX reads need no token |
+| `TUNNUS_ISSUER` | *(unset)* | Tunnus OIDC issuer URL for verifying JWTs on MediaMTX publish and control routes |
+| `TUNNUS_AUDIENCE` | `media-relay` | Expected JWT `aud` (falls back to `RELAY_RESOURCE_URI` if set) |
+| `TUNNUS_JWKS_URL` | *(unset)* | Optional explicit JWKS URL (defaults to `<TUNNUS_ISSUER>/jwks`) |
 | `DELAY_SECONDS` | `0` | Listener delay for audio and captions. Changeable at runtime with `PUT /api/v1/delay` |
-| `DELAY_MAX_SECONDS` | `60` | Upper bound for the delay (see `HLS_LIST_SIZE` above) |
+| `DELAY_MAX_SECONDS` | `60` | Upper bound for the delay (see `HLS_LIST_SIZE` below) |
 | `DEFAULT_STREAM` | `stream` | Stream used by the legacy routes without a name (`/api/status`, `/api/captions`) |
 | `HLS_SEGMENT_PREFIX` | `/hls/` | URL prefix of segment files named in the delayed playlist (nginx serves `/hls/`) |
+| `RADIO_SOURCE_URL_TEMPLATE` | *(unset)* | Input URL template for the managed radio pull and probe, using `{name}` (e.g. `rtsp://mediamtx:8554/live/{name}`) |
 | `RADIO_ON_READY` | `on` | `off` keeps the MediaMTX ready hook from starting the radio pull (the input is still probed). Otherwise a stream's `radio` setting decides (see "Per-stream config") |
 | `PUBLIC_MEDIA_RATE_LIMIT` | `6000` | Requests per minute per IP for playback routes (`/api/streams/*/hls/...`, `/api/hls/...`, `/api/assets/...`, `/api/v1/viewer/...`). Visitors on one church Wi-Fi share an address; other public API routes keep 60/min |
 | `VIDEO_SUB_LANGS` | `fi` | Comma-separated subtitle renditions in the master playlist: language tags, or `original` for the caption events themselves. Other languages use the translation events |
@@ -583,7 +620,6 @@ Copy `.env.example` to `.env` and override only what you need.
 | `GATEWAY_EVENTS_URL` | *(unset)* | Base URL of pigateway (e.g. `https://host:port`). When set, the relay pulls `GET <url>/api/v1/events?types=transcript,rundown,translation,graphic` (SSE). Transcripts go to the caption buffer of the stream named by `GATEWAY_CAPTION_STREAM`; the other three become timeline events (see *Timeline events* below). Unset disables the pull. `POST /api/v1/captions` keeps working either way |
 | `GATEWAY_TOKEN` | *(unset)* | Bearer token sent to pigateway. Never shown in status output |
 | `GATEWAY_CAPTION_STREAM` | `DEFAULT_STREAM` | Stream that receives the gateway's captions |
-| `RELAY_DB_PATH` | `/var/lib/relay/relay.db` | SQLite file for the timeline events (WAL mode). The directory is created; use `:memory:` for tests |
 | `S3_ENDPOINT` | *(unset)* | S3 API base URL (path-style: `<endpoint>/<bucket>/<key>`). With `S3_BUCKET` unset, S3 is off. Used by the recording client and image assets (`server/lib/s3.js`) |
 | `S3_BUCKET` | *(unset)* | Bucket name. Required with `S3_ENDPOINT` |
 | `S3_REGION` | `us-east-1` | Region used in SigV4 signing |
@@ -597,7 +633,8 @@ Copy `.env.example` to `.env` and override only what you need.
 | `RECORDING_SPOOL_MAX_BYTES` | `2147483648` (2 GiB) | Spool size above which recordings are `degraded` (recording goes on; nothing unuploaded is deleted) |
 | `CANVA_TUNNEL_URL` | *(unset)* | Upstream reverse SSH tunnel target for default Pi system Canva application (e.g. `http://host.docker.internal:3010`). Routes `/canva/*`, `/api/v1/canva/*`, `/api/v1/graphics/canva/*` with CORS headers |
 | `PICONTROL_TUNNEL_URL` | *(unset)* | Upstream reverse SSH tunnel target for default Pi system PiControl operator UI & API (e.g. `http://host.docker.internal:3012`). Routes `/control/*`, `/picontrol/*`, `/ui/api/*` and passes through SSE events without buffering |
-| `PICONTROL_MCP_TUNNEL_URL` | *(unset)* | Upstream reverse SSH tunnel target for default Pi system PiControl MCP server (e.g. `http://host.docker.internal:3601`). Routes `/mcp`, `/mcp/*`, `/api/v1/mcp/*` with WebSocket / streamable HTTP SSE support |
+| `PICONTROL_MCP_TUNNEL_URL` | *(unset)* | Upstream reverse SSH tunnel target for default Pi system PiControl MCP server (e.g. `http://host.docker.internal:3601`). Routes `/mcp`, `/mcp/*`, `/api/v1/mcp/*`, `/.well-known/oauth-protected-resource` with WebSocket / streamable HTTP SSE support |
+| `TUNNEL_REGISTRATION_TOKEN` | *(unset)* | Optional dedicated token accepted on Pi self-registration/heartbeat/unregister endpoints |
 | `STT_PROVIDERS` | *(unset = stt off)* | Comma list of transcription providers in priority order: `tunnel` (auditor reached through a reverse SSH tunnel), `http` (any auditor-compatible URL). Enables `/api/v1/stt/*` and the discovery entry `stt-batch` |
 | `STT_TUNNEL_URL` / `STT_TUNNEL_KEY` | *(unset)* | Docker-bridge URL of the tunnel's loop-bound port (e.g. `http://host.docker.internal:18090`) and the key of the edge proxy on the GPU host |
 | `STT_HTTP_URL` / `STT_HTTP_KEY` | *(unset)* | Base URL and key of an auditor-compatible `http` provider |
@@ -608,11 +645,19 @@ Copy `.env.example` to `.env` and override only what you need.
 | `STT_BLOCK_WINDOWS` | *(unset)* | Times the GPU-host provider takes no new jobs, e.g. `sun 09:00-13:00,wed 17:00-20:00` (`STT_BLOCK_TZ`, default `Europe/Helsinki`). A running live session blocks it too |
 | `STT_JOB_RETENTION_DAYS` | `14` | Finished job rows older than this are deleted |
 | `DEFAULT_PI_SYSTEM` | `keskuskirkko` | Identifier of the default Pi system for un-prefixed tunnel routes |
-| `DISCOVERY_SERVICE_URL` | *(unset)* | URL of central Tunnus service discovery (e.g. `https://tunnus.riihimaenseurakunta.fi/api/v1/discovery` or `http://tunnus:3000/api/v1/discovery`). When set, automatically pulls registered Pi edge instances, loop-bound tunnel ports, and venue profiles |
-| `DISCOVERY_TOKEN` | *(unset)* | Optional Bearer token for authenticating against the discovery service |
+| `DISCOVERY_SERVICE_URL` | *(unset)* | URL of central Tunnus service discovery (e.g. `https://tunnus.riihimaenseurakunta.fi/api/v1/discovery` or `http://tunnus:3000/api/v1/discovery`; falls back to `TUNNUS_DISCOVERY_URL`). Pulls Pi edge instances and self-registers `media-relay` |
+| `DISCOVERY_TOKEN` | *(unset)* | Optional Bearer token for authenticating against the discovery service (falls back to `TUNNUS_TOKEN`) |
+| `DISCOVERY_CLIENT_ID` / `DISCOVERY_CLIENT_SECRET` | *(unset)* | OAuth client credentials for self-registering in Tunnus discovery (fall back to `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET`) |
 | `DISCOVERY_POLL_INTERVAL_SECONDS` | `30` | Interval in seconds between automatic discovery pulls (0 = manual pull only via `POST /api/v1/discovery/sync`) |
+| `DISCOVERY_ENVIRONMENT` | *(unset)* | Optional environment label included in Tunnus discovery self-registration (`staging`, `production`, etc.) |
+| `PUBLIC_URL` | *(unset)* | Public base URL of this relay advertised in Tunnus discovery self-registration |
 | `SYSTEM_TTL_SECONDS` | `180` | A Pi system whose `lastSeenAt` (set by register, heartbeat, or a discovery pull) is older than this is reported `offline` in `GET /api/v1/systems` and left out of the media-relay registration in Tunnus (`metadata.venues`, `metadata.relayed_systems`). Pi agents should call `POST /api/v1/tunnels/register` (an upsert) or `POST /api/v1/systems/:id/heartbeat` at least every TTL/3 seconds. Static `PI_SYSTEMS` entries that never register or heartbeat stay `online`. Proxying is not affected. 0 disables the TTL |
 | `PI_SYSTEMS` | *(unset)* | JSON map configuring static Pi systems with independent tunnel ports: `{"keskuskirkko":{"canva":"...:3010","picontrol":"...:3012","mcp":"...:3601"},"kappeli":{"canva":"...:3020","picontrol":"...:3022","mcp":"...:3602"}}`. Supports `/pi/:systemId/*`, `X-Pi-Target` header, or `?pi=` query parameter. Alternatively use convention env vars `PI_<NAME>_CANVA_TUNNEL_URL` etc. |
+| `BRAND_NAME` / `CONTROLLER_NAME` | `Simer` / `Riihimäen seurakunta` | Brand and controller names rendered on Canva listing pages (`/canva/tos`, `/canva/privacy`, `/canva/support`) |
+| `SUPPORT_CONTACT_NAME` / `SUPPORT_CONTACT_EMAIL` | *(unset)* | Contact name and email shown on `/canva/support` |
+| `EMAIL_PROVIDER` | *(unset)* | Monthly stats report email provider: `sendgrid`, `mailgun`, or unset (disabled) |
+| `EMAIL_TO` / `EMAIL_FROM` | *(unset)* | Recipient and sender addresses for the monthly stats report |
+| `SENDGRID_API_KEY` / `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` | *(unset)* | Credentials for `EMAIL_PROVIDER` |
 
 ### FFmpeg / on-publish.sh
 
@@ -620,12 +665,13 @@ Copy `.env.example` to `.env` and override only what you need.
 |---|---|---|
 | `HLS_DIR` | `/var/www/radio/hls` | HLS output directory (same as API) |
 | `ARCHIVE_DIR` | `/var/www/radio/archive` | Archive output directory (same as API) |
-| `LOG_DIR` | `/var/log/web-radio-relay` | FFmpeg per-session log directory |
+| `LOG_DIR` | `/var/log/tuberadio` | FFmpeg per-session log directory |
 | `AUDIO_BITRATE` | `128k` | Bitrate for both the HLS AAC and archive MP3 outputs |
 | `HLS_TIME` | `4` | HLS segment duration in seconds |
 | `HLS_LIST_SIZE` | `10` | Minimum number of segments kept in the rolling playlist. Raised automatically to cover `DELAY_MAX_SECONDS` |
 | `DELAY_MAX_SECONDS` | `60` | Largest listener delay the relay accepts; sizes the live playlist. Must match the API's value |
-| `AUDIO_INPUT_URL` | `rtmp://127.0.0.1/live/<stream-name>` | FFmpeg input URL override. Use the actual configured MediaMTX RTSP URL when pulling PiVoice audio directly; unset preserves legacy RTMP ingest. |
+| `AUDIO_INPUT_URL` | `rtmp://127.0.0.1/live/<stream-name>` | FFmpeg input URL override for `on-publish.sh`; unset preserves legacy RTMP ingest |
+| `ARCHIVE_OFF_STREAMS` | *(unset)* | Comma-separated stream names for which `on-publish.sh` skips writing an MP3 archive |
 
 ---
 
@@ -664,19 +710,25 @@ and the delayed playlist lists only segments that ended at least `delay` seconds
 segment (`HLS_TIME`, 4 s) at the segment boundary, plus the ingest latency of the RTMP push. Sync with
 captions is therefore good to about a second, not sample-accurate.
 
+### `GET /api/health` and `GET /metrics`
+
+- `GET /api/health` (no auth): container healthcheck; verifies `HLS_DIR` and `ARCHIVE_DIR` are writable (`200 { "ok": true }`, or `503` with `problems`).
+- `GET /metrics` (Bearer `METRICS_BEARER_TOKEN`): Prometheus text metrics (`web_radio_relay_uptime_seconds`, `web_radio_relay_stream_live`, `web_radio_relay_live_plays_total`, `web_radio_relay_stream_sessions_total`, `relay_translations_late_total`, `relay_stt_jobs`).
+
 ### `GET /api/status`
 
 ```json
 {
+  "name": "stream",
   "live": true,
-  "streamUrl": "/api/hls/delayed.m3u8",
-  "liveStreamUrl": "/hls/stream.m3u8",
+  "streamUrl": "/api/streams/stream/hls/delayed.m3u8",
+  "liveStreamUrl": "/hls/stream/stream.m3u8",
   "delaySeconds": 0,
   "lastUpdated": "2024-06-01T14:32:00.000Z"
 }
 ```
 
-`live` is `true` when the HLS manifest (`stream.m3u8`) was modified less than `STALE_MS` milliseconds ago.
+`live` is `true` when the HLS manifest (`<HLS_DIR>/<name>/stream.m3u8`) was modified less than `STALE_MS` milliseconds ago.
 `streamUrl` is the playlist listeners should load (delayed). `liveStreamUrl` is the undelayed playlist.
 
 ### `GET /api/hls/delayed.m3u8`
@@ -692,6 +744,7 @@ another `lang`.
 
 ```json
 {
+  "stream": "stream",
   "serverTime": 1717252320000,
   "delaySeconds": 0,
   "next": 1717252318501,
@@ -705,16 +758,16 @@ another `lang`.
 
 Public Server-Sent Events stream for viewer pages and the LCYT Android TV app (no token, `Access-Control-Allow-Origin: *`). The key is the stream's `viewerKey` when it has one (see "Per-stream config"), otherwise the stream name. Viewers get only the stream's `visibleLanguages`, and graphic events only when `publicGraphics` is on. `mode=live` (default) sends each timeline event as it is stored, for visitors in the building; `mode=delayed` releases events at `startedAt` plus the stream's listener delay, for remote listeners. Events: `connected`, `caption` (LCYT payload: `text`, `composedText`, `translations`, `codes.section`, `sequence`, `timestamp` without `Z`; a translation re-sends its caption with the same `sequence`), `section` and `graphic`. On connect the current section, graphic and caption are sent once. The payload builders are in `server/lib/viewer-payload.js`, the session in `server/lib/viewer-sse.js`.
 
-### `GET /api/archive`
+### `GET /api/archive` and `GET /api/archive/file/{filename}`
 
-Returns a list of archived recordings, newest first.
+`GET /api/archive` returns a list of publicly visible archived MP3 recordings, newest first (from `ARCHIVE_DIR` and, when configured, `ARCHIVE_S3_BUCKET`):
 
 ```json
 {
   "recordings": [
     {
       "filename": "2024-06-01_14-30-00_stream.mp3",
-      "url": "/archive/2024-06-01_14-30-00_stream.mp3",
+      "url": "/api/archive/file/2024-06-01_14-30-00_stream.mp3",
       "startedAt": "2024-06-01T14:30:00",
       "streamName": "stream",
       "sizeBytes": 12345678
@@ -723,7 +776,7 @@ Returns a list of archived recordings, newest first.
 }
 ```
 
-`url` uses `ARCHIVE_URL_PREFIX` as its base.
+`GET /api/archive/file/{filename}` downloads one public recording (enforcing `ARCHIVE_VISIBILITY` and `ARCHIVE_OVERRIDES_FILE`; private/`off` recordings answer `404`). Admin archive endpoints (`admin` token): `GET /api/v1/archive/recordings`, `POST /api/v1/archive/sync`, `GET /api/v1/archive/recordings/{filename}`, `PUT /api/v1/archive/recordings/{filename}`, and `DELETE /api/v1/archive/recordings/{filename}` (`archive-check-*` test files only).
 
 ### `GET /api/stats` and `POST /api/stats/event`
 
@@ -741,6 +794,14 @@ Anonymous aggregate statistics, and the play events the widget sends. Both are p
 | `GET /api/v1/streams/{name}/config` | The stream's config (see "Per-stream config"). Scope `stream:<name>:control`. |
 | `PUT /api/v1/streams/{name}/config` | Change some of it, e.g. `{ "visibleLanguages": ["fi", "sv"], "publicGraphics": false }`. Answers the full config. `400` names an invalid or unknown field; `409` when the `viewerKey` belongs to another stream. |
 | `POST /api/v1/stats/session` | `{ "event": "start" \| "end", "streamName" }`. Sent by `on-publish.sh` and `on-publish-done.sh`. |
+| `GET /api/v1/streams/{name}` | Stream lifecycle state plus input probe (`probe`). |
+
+### Reverse SSH tunnels, Pi systems & Canva pages
+
+- **Canva listing pages:** `GET /canva/tos`, `GET /canva/privacy`, `GET /canva/support` (served locally by the relay ahead of tunnel routing).
+- **Default Pi system tunnel routes:** `/canva/*`, `/api/v1/canva/*`, `/api/v1/graphics/canva/*` (`CANVA_TUNNEL_URL`), `/control/*`, `/picontrol/*`, `/ui/api/*` (`PICONTROL_TUNNEL_URL`), and `/mcp/*`, `/api/v1/mcp/*`, `/.well-known/oauth-protected-resource*` (`PICONTROL_MCP_TUNNEL_URL`).
+- **Multi-Pi tunnel routing:** `/pi/{systemId}/...` (or `?pi=` / `X-Pi-Target`).
+- **Pi & Discovery API:** `GET /api/v1/tunnels/status`, `GET /api/v1/systems`, `GET /api/v1/systems/{systemId}`, `GET /api/v1/systems/{systemId}/venue`, `POST /api/v1/tunnels/register` (or `/api/v1/systems/register`), `POST /api/v1/tunnels/heartbeat` (or `/api/v1/systems/{systemId}/heartbeat`), `POST /api/v1/tunnels/unregister`, `DELETE /api/v1/systems/{systemId}`, `GET /api/v1/discovery/status`, `POST /api/v1/discovery/sync`, `POST /api/v1/discovery/register`.
 
 Responses: `401` for a missing or wrong token, `503` when `RELAY_API_TOKEN` is not set. The token is compared in
 constant time and is never accepted in the URL.
@@ -843,13 +904,15 @@ With `S3_ENDPOINT` and `S3_BUCKET` set, images go to `assets/<assetId>` in the b
 
 The key is a stream name (`a-z 0-9 _ -`, up to 32 characters); anything else answers 404. The church page is the one for phones in the building: big caption text, the chosen language kept in the browser (`localStorage`), and the screen kept awake with the Wake Lock API where the browser has it. It reads the same public SSE as the LCYT viewer, so the text and the translations match what LCYT shows. The pages are plain ES modules with no build step; event text is only ever put on the page with `textContent`.
 
+`GET /` redirects to `/listen`, and `GET /{stream}` (1–32 chars `a-z 0-9 _ -`) redirects to `/listen?stream={stream}`.
+
 ### Remote CLI
 
-`cli/` is a zero-dependency command-line client generated from `server/openapi.json`:
+`cli/` (`simple-media-relay-cli`, bin `web-radio-relay`) is a zero-dependency command-line client generated from `server/openapi.json`:
 
 ```bash
 cd cli && pnpm run generate           # regenerate after changing openapi.json
-export TUBERADIO_URL=https://radio.example.com TUBERADIO_TOKEN=...
+export RELAY_URL=https://radio.example.com RELAY_TOKEN=...
 node src/cli.js ops                   # list operations
 node src/cli.js getStatus
 node src/cli.js setDelay --body '{"delaySeconds":20}'
@@ -860,34 +923,34 @@ node src/cli.js publishCaptions --body-file captions.json
 
 ## Embeddable widget
 
-`frontend/web-radio-relay.js` is a **self-contained vanilla JS file** — no build step, no runtime dependencies. HLS.js is loaded from the CDN on demand for non-Safari browsers; Safari uses native HLS.
+`frontend/tuberadio.js` is a **self-contained vanilla JS file** — no build step, no runtime dependencies. HLS.js is loaded from the CDN on demand for non-Safari browsers; Safari uses native HLS.
 
 ### Declarative (recommended)
 
 ```html
 <!-- Place anywhere in your HTML -->
 <div
-  data-web-radio-relay
+  data-tuberadio
   data-title="My Radio"
-  data-stream-url="https://radio.example.com/hls/stream.m3u8"
+  data-stream-url="https://radio.example.com/api/hls/delayed.m3u8"
   data-status-url="https://radio.example.com/api/status"
   data-archive-url="https://radio.example.com/api/archive"
 ></div>
 
 <!-- Include once, anywhere on the page -->
-<script src="https://radio.example.com/web-radio-relay.js"></script>
+<script src="https://radio.example.com/tuberadio.js"></script>
 ```
 
 ### Programmatic
 
 ```html
 <div id="player"></div>
-<script src="web-radio-relay.js"></script>
+<script src="tuberadio.js"></script>
 <script>
   const player = new TubeRadio({
     container:    document.getElementById('player'),
     title:        'My Radio',
-    streamUrl:    'https://radio.example.com/hls/stream.m3u8',
+    streamUrl:    'https://radio.example.com/api/hls/delayed.m3u8',
     statusUrl:    'https://radio.example.com/api/status',
     archiveUrl:   'https://radio.example.com/api/archive',
     pollInterval: 10000,  // ms between status checks
@@ -902,10 +965,11 @@ node src/cli.js publishCaptions --body-file captions.json
 
 | Attribute | Default | Description |
 |---|---|---|
-| `data-title` | `web-radio-relay` | Station name shown in the widget header |
-| `data-stream-url` | `/hls/stream.m3u8` | HLS manifest URL |
+| `data-title` | `Tuberadio` | Station name shown in the widget header |
+| `data-stream-url` | `/api/hls/delayed.m3u8` | HLS manifest URL |
 | `data-status-url` | `/api/status` | Status API endpoint |
 | `data-archive-url` | `/api/archive` | Archive API endpoint |
+| `data-stats-url` | `/api/stats/event` | Play-event stats endpoint |
 | `data-poll-interval` | `10000` | Polling interval in milliseconds |
 
 Use the **Vite dev site** (`dev/`) to generate and copy the correct embed snippet for your server.
@@ -936,16 +1000,16 @@ web-radio-relay handles the rest: audio extraction, HLS packaging, timestamped a
    # or in Docker:
    docker compose logs nginx
    ```
-2. Verify FFmpeg was started by nginx (check the exec log):
+2. Verify FFmpeg was started (check the log directory):
    ```bash
    # Docker
-   docker compose exec nginx ls /var/log/web-radio-relay/
+   docker compose exec api ls /var/log/tuberadio/
    # Bare metal
-   ls /var/log/web-radio-relay/
+   ls /var/log/tuberadio/
    ```
 3. Check that the HLS manifest is being written:
    ```bash
-   ls -lh /var/www/radio/hls/
+   ls -lh /var/www/radio/hls/stream/
    ```
 4. Increase `STALE_MS` if your network has a high latency between the source and the server.
 
@@ -955,17 +1019,17 @@ web-radio-relay handles the rest: audio extraction, HLS packaging, timestamped a
 - For non-Safari browsers, open the browser DevTools console and look for HLS.js errors.
 - Confirm the CORS headers are present on the HLS response:
   ```bash
-  curl -I http://<host>:8080/hls/stream.m3u8 | grep -i access-control
+  curl -I http://<host>:8080/hls/stream/stream.m3u8 | grep -i access-control
   # Should print: Access-Control-Allow-Origin: *
   ```
 
-### `on-publish.sh` is not executed
+### `on-publish.sh` is not executed (legacy nginx-rtmp)
 
-- Confirm the script is executable: `ls -l /opt/web-radio-relay/scripts/on-publish.sh`
+- Confirm the script is executable: `ls -l /opt/tuberadio/scripts/on-publish.sh`
 - Confirm nginx was compiled with `exec_push` support (requires `nginx-rtmp-module` ≥ 1.1.4).
-- In Docker, check that the `scripts/` volume is mounted correctly:
+- In Docker, check that the scripts exist inside the `nginx` container:
   ```bash
-  docker compose exec nginx ls /opt/web-radio-relay/scripts/
+  docker compose exec nginx ls /opt/tuberadio/scripts/
   ```
 
 ### API returns 502 Bad Gateway
@@ -996,10 +1060,6 @@ Then restart: `docker compose up -d`.
 
 ---
 
-## Pi Ecosystem Integration & Status Updates
+## Pi Ecosystem & Riihimäki Deployment Documentation
 
-This project is an integral component of the [Pi Production Ecosystem](file:///d:/piecosystem).
-
-> [!IMPORTANT]
-> Any changes to this repository's architectural role, API routes, communication protocols, exposed ports, dependencies, or runtime status **must be documented in the central `piecosystem` coordination repository** (`docs/projects-catalog.md` and `docs/inter-service-matrix.md`).
-> Always verify cross-system health with `npm run status` in `D:\piecosystem`.
+In the Riihimäen seurakunta (`riksunsrk`) setup, production deployment configuration lives in `riksunsrk/simer` and centralized system/service documentation lives in `riksunsrk/documentation` (managed with `./docctl`). Any changes to architectural role, API routes, exposed ports, secrets, environment variables, or dependencies should be reflected in `riksunsrk/documentation` via `docctl`.

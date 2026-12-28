@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tekstitykset</title>
-<link rel="stylesheet" href="/viewer/viewer.css">
+<link rel="stylesheet" href="viewer/viewer.css">
 </head>
 <body class="vw-page vw-embed-body">
 <main class="vw-embed" id="panel"></main>
 <script type="module">
   // /embed/viewer?key=<stream>: caption-only overlay for an iframe.
   // Query: key (required), theme=dark|light, fontsize=<rem>, lang=<code>|original|all, bg=transparent.
-  import { mountViewerPanel, connectViewer } from '/viewer/viewer-app.js';
-  import { parseTheme, parseFontSize, parseLang, isViewerKey } from '/viewer/viewer-utils.js';
+  import { mountViewerPanel, connectViewer } from './viewer/viewer-app.js';
+  import { parseTheme, parseFontSize, parseLang, isViewerKey } from './viewer/viewer-utils.js';
 
   const params = new URLSearchParams(location.search);
   const key = params.get('key') || '';

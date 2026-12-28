@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Radio</title>
-<link rel="stylesheet" href="/viewer/viewer.css">
+<link rel="stylesheet" href="viewer/viewer.css">
 <style>
   :root {
     --bg: #f6f6f4; --fg: #1d1d1b; --muted: #6b6b66; --accent: #1f6feb; --line: #d9d9d4;
@@ -107,13 +107,13 @@
   }
 
   function streamBase() {
-    return '/api/streams/' + encodeURIComponent(streamSelect.value);
+    return 'api/streams/' + encodeURIComponent(streamSelect.value);
   }
 
   function setStatus(text) { statusEl.textContent = text; }
 
   function loadStreams() {
-    fetch('/api/streams', { cache: 'no-store' })
+    fetch('api/streams', { cache: 'no-store' })
       .then(function (r) { return r.json(); })
       .then(function (body) {
         streamSelect.innerHTML = '';
@@ -271,7 +271,7 @@
 </script>
 <script type="module">
   // Section heading and hymn/picture panel from the delayed viewer stream (captions stay on the poll above).
-  import { mountViewerPanel, connectViewer } from '/viewer/viewer-app.js';
+  import { mountViewerPanel, connectViewer } from './viewer/viewer-app.js';
   var root = document.getElementById('viewer-panels');
   var conn = null;
   function follow(stream) {

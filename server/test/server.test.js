@@ -220,6 +220,30 @@ test('root and named stream paths redirect to listener page', async () => {
   assert.equal(stream.headers.get('location'), '/listen?stream=keskuskirkko');
 });
 
+test('listener page and redirects work at the root and under a proxy path prefix', async () => {
+  // At the root: no base prefix.
+  const rootPage = await fetch(`${base}/listen`);
+  assert.equal(rootPage.status, 200);
+  const rootHtml = await rootPage.text();
+  assert.match(rootHtml, /<base href="\/">/);
+  assert.match(rootHtml, /href="viewer\/viewer\.css"/);
+  assert.doesNotMatch(rootHtml, /href="\/viewer\//);
+
+  // Under /relay (Traefik strips the prefix and sends X-Forwarded-Prefix): base and redirects keep it.
+  const prefixed = { headers: { 'X-Forwarded-Prefix': '/relay' } };
+  const page = await fetch(`${base}/listen`, prefixed);
+  const html = await page.text();
+  assert.match(html, /<base href="\/relay\/">/);
+  const root = await fetch(`${base}/`, { ...prefixed, redirect: 'manual' });
+  assert.equal(root.headers.get('location'), '/relay/listen');
+  const stream = await fetch(`${base}/keskuskirkko`, { ...prefixed, redirect: 'manual' });
+  assert.equal(stream.headers.get('location'), '/relay/listen?stream=keskuskirkko');
+
+  // A header that is not a plain path is ignored rather than echoed into the page.
+  const bad = await fetch(`${base}/listen`, { headers: { 'X-Forwarded-Prefix': '/x"><script>' } });
+  assert.match(await bad.text(), /<base href="\/">/);
+});
+
 test('two streams keep their own delay and captions', async () => {
   writeLive(12, 4, 'messu');
   const put = await fetch(`${base}/api/v1/streams/messu/delay`, {

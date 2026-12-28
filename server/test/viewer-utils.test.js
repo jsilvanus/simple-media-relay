@@ -148,10 +148,10 @@ describe('assetUrl', () => {
   const hash = 'a'.repeat(64);
 
   test('builds the public asset URL for a valid id', () => {
-    assert.equal(assetUrl(`${hash}.png`), `/api/assets/${hash}.png`);
-    assert.equal(assetUrl(`${hash}.jpg`), `/api/assets/${hash}.jpg`);
-    assert.equal(assetUrl(`${hash}.jpeg`), `/api/assets/${hash}.jpeg`);
-    assert.equal(assetUrl(`${hash}.webp`), `/api/assets/${hash}.webp`);
+    assert.equal(assetUrl(`${hash}.png`), `api/assets/${hash}.png`);
+    assert.equal(assetUrl(`${hash}.jpg`), `api/assets/${hash}.jpg`);
+    assert.equal(assetUrl(`${hash}.jpeg`), `api/assets/${hash}.jpeg`);
+    assert.equal(assetUrl(`${hash}.webp`), `api/assets/${hash}.webp`);
   });
 
   test('refuses anything else', () => {

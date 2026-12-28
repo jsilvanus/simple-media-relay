@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lähetys</title>
-<link rel="stylesheet" href="/viewer/viewer.css">
+<link rel="stylesheet" href="viewer/viewer.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js" crossorigin="anonymous"></script>
 </head>
 <body class="vw-page">
@@ -18,8 +18,8 @@
 <script type="module">
   // /watch?stream=<s>: the stream's delayed video with captions, section and graphics beside it.
   // Query: stream (required), lang=<code>|original|all, theme=dark|light.
-  import { mountViewerPanel, connectViewer, playHls, readStoredLang, storeLang } from '/viewer/viewer-app.js';
-  import { parseTheme, parseLang, isViewerKey } from '/viewer/viewer-utils.js';
+  import { mountViewerPanel, connectViewer, playHls, readStoredLang, storeLang } from './viewer/viewer-app.js';
+  import { parseTheme, parseLang, isViewerKey } from './viewer/viewer-utils.js';
 
   const params = new URLSearchParams(location.search);
   const stream = params.get('stream') || '';
@@ -36,7 +36,7 @@
   } else {
     document.title = stream;
     const video = document.getElementById('video');
-    playHls(video, `/api/streams/${encodeURIComponent(stream)}/hls/master.m3u8`, () => {
+    playHls(video, `api/streams/${encodeURIComponent(stream)}/hls/master.m3u8`, () => {
       setStatus('Video ei käynnisty tällä selaimella', false);
     });
     const panel = mountViewerPanel(document.getElementById('panel'), {

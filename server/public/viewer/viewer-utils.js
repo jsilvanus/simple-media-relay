@@ -67,7 +67,7 @@ const ASSET_ID = /^[a-f0-9]{64}\.(png|jpe?g|webp)$/;
  * @returns {string|null}
  */
 export function assetUrl(assetId) {
-  return typeof assetId === 'string' && ASSET_ID.test(assetId) ? `/api/assets/${assetId}` : null;
+  return typeof assetId === 'string' && ASSET_ID.test(assetId) ? `api/assets/${assetId}` : null;
 }
 
 /**

@@ -1174,12 +1174,31 @@ registerAssetRoutes(app, {
   requireUpload: requireScope((req) => `stream:${req.params.name}:data`, { adminToken: RELAY_API_TOKEN, db, verifier: relayTokenVerifier }),
 });
 
+// Public path prefix (e.g. /relay) when a proxy serves Simer under a subpath. Traefik's stripPrefix
+// sends the removed part as X-Forwarded-Prefix; the pages then get a <base href> so their relative
+// URLs keep the prefix. Without the header (own host, tests) the prefix is empty.
+const PUBLIC_PREFIX_RE = /^(\/[A-Za-z0-9_-]+)*$/;
+function publicPrefix(req) {
+  const raw = req.get('x-forwarded-prefix');
+  if (!raw) return '';
+  const prefix = raw.replace(/\/+$/, '');
+  return prefix.length <= 128 && PUBLIC_PREFIX_RE.test(prefix) ? prefix : '';
+}
+const pageCache = new Map();
+function sendPage(req, res, file) {
+  let html = pageCache.get(file);
+  if (!html) {
+    html = fsSync.readFileSync(file, 'utf8');
+    pageCache.set(file, html);
+  }
+  const base = `${publicPrefix(req)}/`;
+  res.set('Cache-Control', 'no-cache');
+  res.type('html').send(html.replace(/<head>/i, `<head>\n<base href="${base}">`));
+}
+
 // GET /listen — the listener page: delayed audio plus captions in one view
 // ---------------------------------------------------------------------------
-app.get('/listen', (_req, res) => {
-  res.set('Cache-Control', 'no-cache');
-  res.type('html').sendFile(path.join(__dirname, 'public', 'listen.html'));
-});
+app.get('/listen', (req, res) => sendPage(req, res, path.join(__dirname, 'public', 'listen.html')));
 
 // Viewer pages (P7b): the church page, the caption embed and the watch player, plus their assets.
 // Registered before the /:stream catch-all below, or /watch would be taken for a stream name.
@@ -1188,24 +1207,23 @@ app.use('/viewer', express.static(VIEWER_DIR, { maxAge: '5m' }));
 function viewerPage(file, keyOf) {
   return (req, res) => {
     if (!isValidStreamName(keyOf(req))) return res.status(404).send('Not Found');
-    res.set('Cache-Control', 'no-cache');
-    res.type('html').sendFile(path.join(VIEWER_DIR, file));
+    sendPage(req, res, path.join(VIEWER_DIR, file));
   };
 }
 app.get('/view/:key', viewerPage('view.html', (req) => req.params.key));
 app.get('/embed/viewer', viewerPage('embed.html', (req) => String(req.query.key ?? '')));
 app.get('/watch', viewerPage('watch.html', (req) => String(req.query.stream ?? '')));
 
-// Root path redirects to /listen
-app.get('/', (_req, res) => {
-  res.redirect(302, '/listen');
+// Root path redirects to /listen (under the public path prefix when the proxy sends one)
+app.get('/', (req, res) => {
+  res.redirect(302, `${publicPrefix(req)}/listen`);
 });
 
 // Stream shortcut (e.g. /keskuskirkko) redirects to /listen?stream=keskuskirkko
 app.get('/:stream([a-z0-9_-]{1,32})', (req, res) => {
   const stream = req.params.stream;
   if (!isValidStreamName(stream)) return res.status(404).send('Not Found');
-  res.redirect(302, `/listen?stream=${encodeURIComponent(stream)}`);
+  res.redirect(302, `${publicPrefix(req)}/listen?stream=${encodeURIComponent(stream)}`);
 });
 
 // ---------------------------------------------------------------------------

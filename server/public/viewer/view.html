@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tekstitykset</title>
-<link rel="stylesheet" href="/viewer/viewer.css">
+<link rel="stylesheet" href="viewer/viewer.css">
 </head>
 <body class="vw-page">
 <main class="vw-view">
@@ -18,8 +18,8 @@
   // Query: theme=dark|light, fontsize=<rem>, lang=<code>|original|all.
   import {
     mountViewerPanel, connectViewer, readStoredLang, storeLang, keepScreenAwake,
-  } from '/viewer/viewer-app.js';
-  import { parseTheme, parseFontSize, parseLang, isViewerKey } from '/viewer/viewer-utils.js';
+  } from './viewer/viewer-app.js';
+  import { parseTheme, parseFontSize, parseLang, isViewerKey } from './viewer/viewer-utils.js';
 
   const key = location.pathname.split('/')[2] || '';
   const params = new URLSearchParams(location.search);
